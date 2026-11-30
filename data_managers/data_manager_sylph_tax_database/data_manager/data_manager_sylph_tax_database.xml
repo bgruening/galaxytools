@@ -1,31 +1,44 @@
 <tool id="data_manager_sylph_tax_database" name="Download sylph-tax taxonomy metadata files" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" tool_type="manage_data" profile="@PROFILE@">
     <description></description>
     <macros>
-        <token name="@TOOL_VERSION@">1.9.1</token>
+        <token name="@TOOL_VERSION@">1.9.2</token>
         <token name="@VERSION_SUFFIX@">0</token>
         <token name="@PROFILE@">23.0</token>
         <token name="@DB_VERSION@">1</token>
+        <token name="@TAX_VALUE@">sylph_tax_metadata_@TOOL_VERSION@</token>
     </macros>
     <requirements>
         <requirement type="package" version="@TOOL_VERSION@">sylph-tax</requirement>
     </requirements>
+    <required_files>
+        <include path="verify_metadata.py"/>
+    </required_files>
     <command detect_errors="exit_code"><![CDATA[
 
-mkdir -p '$out_file.extra_files_path'/sylph_tax_metadata_@TOOL_VERSION@ &&
-sylph-tax download --download-to '$out_file.extra_files_path'/sylph_tax_metadata_@TOOL_VERSION@ &&
-cp '$dmjson' '$out_file'
+#if str($getVar('__data_manager_mode', 'populate')) == 'populate' and $__get_data_table_entry__('sylph_tax_database', 'value', '@TAX_VALUE@', 'path') is not None
+    echo 'Sylph taxonomy @TAX_VALUE@ is already registered.' >&2 &&
+    exit 1
+#else
+    scratch_dir=\$(mktemp -d ./sylph-tax.XXXXXXXX) &&
+    trap 'rm -rf -- "\$scratch_dir"' EXIT &&
+    mkdir -p "\$scratch_dir/@TAX_VALUE@" &&
+    sylph-tax --no-config download --download-to "\$scratch_dir/@TAX_VALUE@" &&
+    python '$__tool_directory__/verify_metadata.py'
+        "\$scratch_dir/@TAX_VALUE@/gtdb_r232_metadata.tsv.gz" '0b0732e06de59abb69a135ba6faa8220' &&
+    mkdir -p '$out_file.extra_files_path' &&
+    mv -- "\$scratch_dir/@TAX_VALUE@" '$out_file.extra_files_path/@TAX_VALUE@' &&
+    cp '$dmjson' '$out_file'
+#end if
     ]]></command>
     <configfiles>
         <configfile name="dmjson"><![CDATA[
-#from datetime import date
-
 {
     "data_tables":{
     "sylph_tax_database":[
     {
-        "value": "sylph_tax_downloaded_#echo date.today().strftime('%d%m%Y')#",
+        "value": "@TAX_VALUE@",
         "name": "sylph tax database @TOOL_VERSION@",
-        "path": "sylph_tax_metadata_@TOOL_VERSION@",
+        "path": "@TAX_VALUE@",
         "version": "@DB_VERSION@"
     }
     ]
@@ -33,6 +46,8 @@ cp '$dmjson' '$out_file'
         }]]></configfile>
     </configfiles>
     <inputs>
+        <!-- Declare Galaxy's job mode so it reaches the command template. -->
+        <param name="__data_manager_mode" type="hidden" value="populate"/>
         <param name="version" type="text" label="Version" value="@TOOL_VERSION@" />
     </inputs>
     <outputs>
@@ -43,7 +58,7 @@ cp '$dmjson' '$out_file'
             <output name="out_file">
                 <assert_contents>
                     <has_text text='"sylph_tax_database":'/>
-                    <has_text_matching expression='"value": "sylph_tax_downloaded_[0-9]{8}"'/>
+                    <has_text text='"value": "@TAX_VALUE@"'/>
                     <has_text text='"name": "sylph tax database @TOOL_VERSION@"'/>
                     <has_text_matching expression='"path": "sylph_tax_metadata_@TOOL_VERSION@"'/>
                     <has_text text='"version": "@DB_VERSION@"'/>

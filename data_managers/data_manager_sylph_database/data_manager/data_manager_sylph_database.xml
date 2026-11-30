@@ -2,43 +2,69 @@
     <description></description>
     <macros>
         <token name="@TOOL_VERSION@">0.8.1</token>
-        <token name="@VERSION_SUFFIX@">0</token>
+        <token name="@VERSION_SUFFIX@">1</token>
         <token name="@PROFILE@">23.0</token>
         <token name="@DB_VERSION@">1</token>
+        <token name="@R232_VALUE@">sylph_gtdb_r232_c200_dbv2</token>
+        <token name="@R232_FILE@">gtdb-r232-c200-dbv2.syl2db</token>
+        <token name="@R232_NAME@">GTDB r232 c200 (two-stage)</token>
     </macros>
     <requirements>
-        <requirement type="package" version="@TOOL_VERSION@">sylph</requirement>
+        <requirement type="package" version="3.11">python</requirement>
     </requirements>
+    <required_files>
+        <include path="download_index.py"/>
+    </required_files>
     <command detect_errors="exit_code"><![CDATA[
 
-#set $file = str($db_link).split('/')[-1]
-
-mkdir -p '$out_file.extra_files_path' &&
-wget $db_link &&
-mv '$file' '$out_file.extra_files_path' &&
-cp '$dmjson' '$out_file'
+#if str($db_type.db_name.name) == 'GTDB_r232'
+    #if str($getVar('__data_manager_mode', 'populate')) == 'populate' and $__get_data_table_entry__('sylph_databases', 'value', '@R232_VALUE@', 'path') is not None
+        echo 'Sylph index @R232_VALUE@ is already registered.' >&2 &&
+        exit 1
+    #else
+        python '$__tool_directory__/download_index.py' '$db_type.db_name.db_link'
+            '$out_file.extra_files_path/@R232_FILE@' 20044737329 89ad2dbdd532be81c72e78f5d493d78d &&
+        cp '$dmjson' '$out_file'
+    #end if
+#else
+    #set $file = str($db_type.db_name.db_link).split('/')[-1]
+    python '$__tool_directory__/download_index.py' '$db_type.db_name.db_link'
+        '$out_file.extra_files_path/$file' &&
+    cp '$dmjson' '$out_file'
+#end if
     ]]></command>
     <configfiles>
         <configfile name="dmjson"><![CDATA[
 #from datetime import date
-#set $file = str($db_link).split('/')[-1]
+#set $file = str($db_type.db_name.db_link).split('/')[-1]
 
 {
     "data_tables":{
     "sylph_databases":[
     {
+    #if str($db_type.db_name.name) == 'GTDB_r232'
+        "value": "@R232_VALUE@",
+        "name": "@R232_NAME@",
+        "path": "@R232_FILE@",
+        "clade": "prokaryote",
+        "sylph_tax_identifier": "GTDB_r232",
+        "version": "2"
+    #else
         "value": "sylph_downloaded_#echo date.today().strftime('%d%m%Y')#_${file}",
         "name": "sylph database ${file}",
         "path": "${file}",
-        "clade": "${clades}",
-        "sylph_tax_identifier": "${name}",
+        "clade": "${db_type.clades}",
+        "sylph_tax_identifier": "${db_type.db_name.name}",
         "version": "@DB_VERSION@"
+    #end if
     }
     ]
 }
         }]]></configfile>
     </configfiles>
     <inputs>
+        <!-- Declare Galaxy's job mode so it reaches the command template. -->
+        <param name="__data_manager_mode" type="hidden" value="populate"/>
         <conditional name="db_type">
             <param argument="clades" type="select" label="Type of Databases">
                 <option value="prokaryote">Prokaryote databases</option>
@@ -49,10 +75,16 @@ cp '$dmjson' '$out_file'
                 <conditional name="db_name">
                     <param argument="name" type="select" label="Database">
                         <option value="GTDB_r220">GTDB r220</option>
+                        <option value="GTDB_r232">GTDB r232</option>
                         <option value="GTDB_r214">GTDB r214</option>
                         <option value="OceanDNA">Ocean DNA</option>
                         <option value="SoilSMAG">Soil MAGs</option>
                     </param>
+                    <when value="GTDB_r232">
+                        <param name="db_link" type="select" label="Sylph prokaryote databases">
+                            <option value="https://faust.compbio.cs.cmu.edu/sylph-stuff/@R232_FILE@">@R232_NAME@</option>
+                        </param>
+                    </when>
                     <when value="GTDB_r220">
                         <param name="db_link" type="select" label="Sylph prokaryote databases">
                             <option value="http://faust.compbio.cs.cmu.edu/sylph-stuff/gtdb-r220-c200-dbv1.syldb" selected="true">GTDB-r220 (April 2024) -c 200, more sensitive database</option>
@@ -156,6 +188,7 @@ cp '$dmjson' '$out_file'
     </tests>
     <help><![CDATA[
 This tool downloads pre-built sylph databases.
+The GTDB r232 c200 two-stage index requires Sylph 1.0.0 or newer and uses GTDB r232 taxonomy.
 -c: the compression parameter. Memory/runtime scale like 1/c; higher c is faster but less sensitive at low coverage.
 Default c = 200. The -c for genomes must be than sup or = the -c for reads (strict sup is allowed)
     ]]></help>
