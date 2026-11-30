@@ -1,145 +1,136 @@
 <macros>
-    <token name="@TOOL_VERSION@">0.8.1</token>
-    <token name="@VERSION_SUFFIX@">1</token>
+    <token name="@TOOL_VERSION@">1.0.0</token>
+    <token name="@VERSION_SUFFIX@">0</token>
     <token name="@LICENSE@">MIT</token>
     <token name="@DB_SELECTOR@"><![CDATA[
+        #set $database_paths = []
         #if $database_select.select == 'cached' or $database_select.select == 'cached_and_custom':
-            #set $databases = str($database_select.sylph_database.fields.path).split(',')
-            #for $number, $current_db in enumerate($databases):
-                #set $db_name = str($number) + "_sylph_database.syldb"
-                ln -s '$current_db' '$db_name' &&
+            #set $selected = $database_select.sylph_database
+            #set $database_fields = []
+            #for $number, $value in enumerate($selected):
+                ## Read each row separately so paths can contain commas and Galaxy still rewrites them for the worker.
+                #set $fields = $selected.SelectToolParameterFieldWrapper($selected.input, $value, None, $selected.compute_environment)
+                #set $suffix = 'syl2db' if str($fields.version) == '2' else 'syldb'
+                #set $db_name = '%d_sylph_database.%s' % ($number, $suffix)
+                ln -s -- ${quote(str($fields.path))} ${quote($db_name)} &&
+                #silent $database_paths.append($db_name)
+                #silent $database_fields.append($fields)
             #end for
         #end if
-    
-    #if $database_select.select == 'cached'
-        #set $metadata = str($database_select.sylph_database.fields.sylph_tax_identifier).split(',')
-        #set metadata_files = ''
-        #for $number, $current_metadata in enumerate($metadata):
-            #set metadata_files = str($metadata_files) + str($current_metadata) + ' '
+        #if $database_select.select == 'custom' or $database_select.select == 'cached_and_custom':
+            #set $sketch_fasta = $database_select.sketch_fasta
+            #set $inputs = [$sketch_fasta.input] if $sketch_fasta.type_fasta == 'single_fasta' else $sketch_fasta.input
+            #set $named_inputs = [(dataset, dataset.element_identifier) for dataset in $inputs]
+            #set $sequence_format = 'fasta'
+            #set $keep_extension = True
+            #set $staging_prefix = ''
+            #if $database_select.select == 'cached_and_custom':
+                ## Sylph records the input path in Genome_file, so uploaded genomes keep their own prefix in mixed mode.
+                #set $staging_prefix = 'custom/'
+                mkdir -p custom &&
+            #end if
+            @STAGE_SEQUENCE_FILES@
+            sylph sketch
+                -t \${GALAXY_SLOTS:-4}
+                -c $database_select.compression
+                #if str($database_select.grouped_genomes) == 'Yes':
+                    -i
+                #end if
+                -o custom_database
+                -g
+                #for $alias in $aliases:
+                    ${quote($alias)}
+                #end for
+                &&
+            #silent $database_paths.append('custom_database.syldb')
+        #end if
+    ]]></token>
+    <token name="@DB_ARGUMENTS@"><![CDATA[
+        --databases
+        #for $db_path in $database_paths:
+            ${quote($db_path)}
         #end for
-    #end if
-
+        -- sylph_sketches/*.sylsp
     ]]></token>
-    <token name="@SINGLE_INPUT_FASTQ@"><![CDATA[
-        #if $sketch_reads.input.ext == 'fastqsanger'
-            #set $ext = 'fastq'
-        #else if $sketch_reads.input.ext == 'fastqsanger.gz':
-            #set $ext = 'fastq.gz'
-        #else:
-            #set $ext = str($sketch_reads.input.ext)
-        #end if
-        #if $sketch_reads.input.element_identifier.endswith('.fastq') or $sketch_reads.input.element_identifier.endswith('.fastq.gz'):
-            #set $input = re.sub(r'\s+', '_', $sketch_reads.input.element_identifier)
-        #else:
-            #set $input = re.sub(r'\s+', '_', $sketch_reads.input.element_identifier + '.' + str($ext))
-        #end if
-        ln -s '$sketch_reads.input' '$input' &&
-    ]]></token>
-    <token name="@SINGLE_GROUP_FASTQ@"><![CDATA[
-        #set input = ''
-        #for $number, $current_file in enumerate($sketch_reads.input):
-            #if $current_file.ext == 'fastqsanger'
-                #set $ext = 'fastq'
-            #else if $current_file.ext == 'fastqsanger.gz':
-                #set $ext = 'fastq.gz'
-            #else:
-                #set $ext = str($current_file.ext)
+    <token name="@STAGE_SEQUENCE_FILES@"><![CDATA[
+        #set $extension = '.' + $sequence_format
+        #set $names = []
+        #for $dataset, $identifier in $named_inputs:
+            ## Replace quotes before converting Galaxy's wrapped dataset names to strings.
+            #set $identifier = str($identifier.replace('"', '_'))
+            #if not $keep_extension or not $identifier.endswith(($extension, $extension + '.gz')):
+                #set $identifier += $extension + ('.gz' if str($dataset.ext).endswith('.gz') else '')
             #end if
-            #if $current_file.element_identifier.endswith('.fastq') or $current_file.element_identifier.endswith('.fastq.gz'):
-                #set $current_input = re.sub(r'\s+', '_', $current_file.element_identifier)
-            #else:
-                #set $current_input = re.sub(r'\s+', '_', $current_file.element_identifier + '.' + str($ext))
+            #set $name = re.sub(r'[/\s]+', '_', $identifier)
+            #if $name.startswith('-') or ($sequence_format == 'fastq' and $name.startswith('.')):
+                #set $name = '_' + $name
             #end if
-            ln -s '${current_file}' '$current_input' &&
-            #set input = str($input) + ' ' + str($current_input)
+            #silent $names.append($name)
         #end for
-    ]]></token>
-    <token name="@PAIRED@"><![CDATA[
-        #if $sketch_reads.input_1.ext == 'fastqsanger'
-                #set $ext_1 = 'fastq'
-            #else if $sketch_reads.input_1.ext == 'fastqsanger.gz':
-                #set $ext_1 = 'fastq.gz'
-            #else:
-                #set $ext_1 = str($sketch_reads.input_1.ext)
+        ## Preserve later original names when an earlier duplicate needs a suffix.
+        #set $reserved_names = set($names)
+        #set $used_names = set()
+        #set $aliases = []
+        #for ($dataset, $identifier), $name in zip($named_inputs, $names):
+            #set $alias = $name
+            #if $name in $used_names:
+                #set $suffix = $extension + ('.gz' if $name.endswith('.gz') else '')
+                #set $stem = $name[:-len($suffix)]
+                #set $number = 2
+                #set $alias = '%s_%d%s' % ($stem, $number, $suffix)
+                #while $alias in $reserved_names:
+                    #set $number += 1
+                    #set $alias = '%s_%d%s' % ($stem, $number, $suffix)
+                #end while
+                #silent $reserved_names.add($alias)
             #end if
-
-            #if $sketch_reads.input_2.ext == 'fastqsanger'
-                #set $ext_2 = 'fastq'
-            #else if $sketch_reads.input_2.ext == 'fastqsanger.gz':
-                #set $ext_2 = 'fastq.gz'
-            #else:
-                #set $ext_2 = str($sketch_reads.input_2.ext)
-            #end if
-
-            #if $sketch_reads.input_1.element_identifier.endswith('.fastq') or $sketch_reads.input_1.element_identifier.endswith('.fastq.gz'):
-                #set $read1 = re.sub(r'\s+', '_', $sketch_reads.input_1.element_identifier)
-            #else:
-                #set $read1 = re.sub(r'\s+', '_', $sketch_reads.input_1.element_identifier + '.' + str($ext_1))
-            #end if
-            #if $sketch_reads.input_2.element_identifier.endswith('.fastq') or $sketch_reads.input_2.element_identifier.endswith('.fastq.gz'):
-                #set $read2 = re.sub(r'\s+', '_', $sketch_reads.input_2.element_identifier)
-            #else:
-                #set $read2 = re.sub(r'\s+', '_', $sketch_reads.input_2.element_identifier + '.' + str($ext_2))
-            #end if
-            ln -s '$sketch_reads.input_1' '$read1' &&
-            ln -s '$sketch_reads.input_2' '$read2' &&
-    ]]></token>
-    <token name="@PAIRED_GROUP@"><![CDATA[
-        #if $sketch_reads.input.forward.ext == 'fastqsanger'
-            #set $ext_1 = 'fastq'
-        #else if $sketch_reads.input.forward.ext == 'fastqsanger.gz':
-            #set $ext_1 = 'fastq.gz'
-        #else:
-            #set $ext_1 = str($sketch_reads.input.forward.ext)
-        #end if
-
-        #if $sketch_reads.input.reverse.ext == 'fastqsanger'
-            #set $ext_2 = 'fastq'
-        #else if $sketch_reads.input.reverse.ext == 'fastqsanger.gz':
-            #set $ext_2 = 'fastq.gz'
-        #else:
-            #set $ext_2 = str($sketch_reads.input.reverse.ext)
-        #end if
-        
-        #set $read1 = re.sub(r'\s+', '_', str($sketch_reads.input.element_identifier) + '.' + str($ext_1))
-        #set $read2 = re.sub(r'\s+', '_', str($sketch_reads.input.element_identifier) + '_r2.' + str($ext_2))
-        ln -s '$sketch_reads.input.forward' '$read1' &&
-        ln -s '$sketch_reads.input.reverse' '$read2' &&
-    ]]></token>
-    <token name="@SINGLE_INPUT_FASTA@"><![CDATA[
-        #if $sketch_fasta.input.ext == 'fasta'
-            #set $ext = 'fasta'
-        #else if $sketch_fasta.input.ext == 'fasta.gz':
-            #set $ext = 'fasta.gz'
-        #else:
-            #set $ext = str($sketch_fasta.input.ext)
-        #end if
-        #if $sketch_fasta.input.element_identifier.endswith('.fasta') or $sketch_fasta.input.element_identifier.endswith('.fasta.gz'):
-            #set $input = re.sub(r'\s+', '_', $sketch_fasta.input.element_identifier)
-        #else:
-            #set $input = re.sub(r'\s+', '_', $sketch_fasta.input.element_identifier + '.' + str($ext))
-        #end if
-        ln -s '$sketch_fasta.input' '$input' &&
-    ]]></token>
-    <token name="@SINGLE_GROUP_FASTA@"><![CDATA[
-        #set input = ''
-        #for $number, $current_file in enumerate($sketch_fasta.input):
-            #if $sketch_fasta.input.ext == 'fasta'
-                #set $ext = 'fasta'
-            #else if $sketch_fasta.input.ext == 'fasta.gz':
-                #set $ext = 'fasta.gz'
-            #else:
-                #set $ext = str($current_file.ext)
-            #end if
-            #if $current_file.element_identifier.endswith('.fasta') or $current_file.element_identifier.endswith('.fasta.gz'):
-                #set $current_input = re.sub(r'\s+', '_', $current_file.element_identifier)
-            #else:
-                #set $current_input = re.sub(r'\s+', '_', $current_file.element_identifier + '.' + str($ext))
-            #end if
-            ln -s '${current_file}' '$current_input' &&
-            #set input = str($input) + ' ' + str($current_input)
+            #set $path = $staging_prefix + $alias
+            ln -s -- ${quote(str($dataset))} ${quote($path)} &&
+            #silent $used_names.add($alias)
+            #silent $aliases.append($path)
         #end for
     ]]></token>
+    <token name="@SKETCH_READS@"><![CDATA[
+        #set $sequence_format = 'fastq'
+        #set $keep_extension = True
+        #set $staging_prefix = ''
+        #if $sketch_reads.type_reads == 'paired_group':
+            #set $pair = $sketch_reads.input
+            #set $pair_name = $pair.element_identifier
+            #set $named_inputs = [($pair.forward, $pair_name), ($pair.reverse, $pair_name + '_r2')]
+            #set $keep_extension = False
+        #else:
+            #if $sketch_reads.type_reads == 'paired':
+                #set $inputs = [$sketch_reads.input_1, $sketch_reads.input_2]
+            #else if $sketch_reads.type_reads == 'single_fastq':
+                #set $inputs = [$sketch_reads.input]
+            #else:
+                #set $inputs = $sketch_reads.input
+            #end if
+            #set $named_inputs = [(dataset, dataset.element_identifier) for dataset in $inputs]
+        #end if
+        @STAGE_SEQUENCE_FILES@
+        sylph sketch
+            -t \${GALAXY_SLOTS:-4}
+            -d sylph_sketches
+            #if $sketch_reads.type_reads == 'single_fastq':
+                -- ${quote($aliases[0])}
+            #else if $sketch_reads.type_reads == 'single_group_fastq':
+                -r
+                #for $alias in $aliases:
+                    ${quote($alias)}
+                #end for
+            #else:
+                -1 ${quote($aliases[0])}
+                -2 ${quote($aliases[1])}
+            #end if
+            &&
+    ]]></token>
+    <xml name="stdio">
+        <stdio>
+            <regex match="(?m)\[sylph::sketch\] [^\r\n]+ is not a valid fasta/fastq file; skipping\.$" source="stderr" level="fatal"/>
+        </stdio>
+    </xml>
     <xml name="requirements">
         <requirements>
             <requirement type="package" version="@TOOL_VERSION@">sylph</requirement>
@@ -185,7 +176,7 @@
         <when value="cached_and_custom">
             <param label="Select a sylph database" name="sylph_database" type="select" multiple="true" optional="false">
                 <options from_data_table="sylph_databases">
-                    <filter type="static_value" value="1" column="version"/>
+                    <filter type="regexp" value="^[12]$" column="version"/>
                     <validator message="No Sylph databases are available" type="no_options"/>
                 </options>
             </param>

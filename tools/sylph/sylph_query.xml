@@ -4,73 +4,17 @@
         <import>macros.xml</import>
     </macros>
     <expand macro="requirements"/>
+    <expand macro="stdio"/>
     <command detect_errors="aggressive"><![CDATA[
 #import re
-##SYMLINK SYLPH DB
-      ##SYMLINK SYLPH DB
+#from shlex import quote
 @DB_SELECTOR@
-##Single input
-        #if $sketch_reads.type_reads == 'single_fastq':
-            @SINGLE_INPUT_FASTQ@
-##Single group
-        #else if $sketch_reads.type_reads == 'single_group_fastq':
-            @SINGLE_GROUP_FASTQ@
-##Paired input
-        #else if $sketch_reads.type_reads == 'paired':
-            @PAIRED@
-##Paired  group
-        #else if $sketch_reads.type_reads == 'paired_group':
-            @PAIRED_GROUP@
-        #end if
-##SKETCHING_READS
-        sylph sketch
-        #if $sketch_reads.type_reads == 'single_fastq':
-            $input
-        #else if $sketch_reads.type_reads == 'single_group_fastq':
-            -r $input
-        #else if $sketch_reads.type_reads == 'paired': 
-            -1 $read1
-            -2 $read2
-        #else if $sketch_reads.type_reads == 'paired_group': 
-            -1 $read1
-            -2 $read2
-        #end if
-        -t \${GALAXY_SLOTS:-4}
-        -d sylph_sketches &&
-
-##Single fasta input
-    #if $database_select.select == 'custom':
-        #if $database_select.type_fasta == 'single_fasta':
-            @SINGLE_INPUT_FASTA@
-##Single fasta group
-        #else if $database_select.type_fasta == 'single_group_fasta':
-            @SINGLE_GROUP_FASTA@
-        #end if
-##SKETCHING_FASTA
-        sylph sketch
-        #if $database_select.type_fasta == 'single_fasta':
-            $input
-        #else if $database_select.type_fasta == 'single_group_fasta':
-            -r $input
-        #end if
-        -t \${GALAXY_SLOTS:-4}
-        -c $compression
-        #if str($database_select.grouped_genomes) == 'Yes':
-            -i
-        #end if
-        -o custom_database &&
-    #end if
-##QUERY COMMAND
+@SKETCH_READS@
         sylph query
+        --min-number-kmers 50
         -t \${GALAXY_SLOTS:-4}
-        #if $database_select.select == 'cached':
-            cached_database.syldb
-        #else if $database_select.select == 'custom':
-            custom_database.syldb
-        #end if        
-        sylph_sketches/*.sylsp
         -o '$output'
-
+        @DB_ARGUMENTS@
     ]]></command>
     <inputs>
         <conditional name="sketch_reads">
@@ -104,7 +48,7 @@
             <when value="cached">
                 <param label="Select a sylph database" name="sylph_database" type="select" multiple="true">
                     <options from_data_table="sylph_databases">
-                        <filter type="static_value" value="1" column="version"/>
+                        <filter type="regexp" value="^[12]$" column="version"/>
                         <validator message="No Sylph databases are available" type="no_options"/>
                     </options>
                 </param>
@@ -183,6 +127,36 @@
             </conditional>
             <output name="output" value="output_query_3_4.tabular" ftype="tabular"/>
         </test>
+        <!-- The renamed legacy and two-stage indexes each match a distinct sample. -->
+        <test expect_num_outputs="1">
+            <conditional name="database_select">
+                <param name="select" value="cached"/>
+                <param name="sylph_database" value="sylph_renamed_legacy,synthetic_two_stage"/>
+            </conditional>
+            <conditional name="sketch_reads">
+                <param name="type_reads" value="single_group_fastq"/>
+                <param name="input" value="single_1.fastq.gz,synthetic_reads.fastq.gz" ftype="fastq.gz"/>
+            </conditional>
+            <output name="output" value="output_query_cached_indexes.tsv" ftype="tabular" sort="true"/>
+        </test>
+        <!-- The cached index and both custom FASTAs each contribute distinct hits. -->
+        <test expect_num_outputs="1">
+            <conditional name="database_select">
+                <param name="select" value="cached_and_custom"/>
+                <param name="sylph_database" value="sylph_db"/>
+                <conditional name="sketch_fasta">
+                    <param name="type_fasta" value="single_group_fasta"/>
+                    <param name="input" value="synthetic_reference.fasta.gz,synthetic_contigs.fasta.gz" ftype="fasta.gz"/>
+                </conditional>
+                <param name="compression" value="250"/>
+                <param name="grouped_genomes" value="Yes"/>
+            </conditional>
+            <conditional name="sketch_reads">
+                <param name="type_reads" value="single_group_fastq"/>
+                <param name="input" value="single_1.fastq.gz,synthetic_reads.fastq.gz" ftype="fastq.gz"/>
+            </conditional>
+            <output name="output" value="output_query_mixed_indexes.tsv" ftype="tabular" sort="true"/>
+        </test>
     </tests>
     <help format="markdown"><![CDATA[
 # What is sylph?
@@ -207,7 +181,7 @@ Sylph is an extremely fast and memory efficient program for profiling and search
 Sylph Query outputs a TSV (tab-separated values) file. Each row is one genome detected in the metagenome sample.
 
 - **Sample_file**: the filename of the reads/sample.
-- **Genome_file**: the filename of the detected genome.
+- **Genome_file** is the filename of the detected genome. When cached and uploaded references are used together, uploaded references have a `custom/` prefix in this column.
 - **Adjusted_ANI**: adjusted containment ANI estimate.
     - If coverage adjustment is possible (cov is < 3x cov): returns coverage-adjusted ANI
     - If coverage is too low/high: returns Naive_ANI (see below)
