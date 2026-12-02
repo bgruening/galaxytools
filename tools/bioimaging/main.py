@@ -127,7 +127,7 @@ if __name__ == "__main__":
         exp_test_data = torch.unsqueeze(exp_test_data, i)
 
     # load model
-    model = torch.load(model_path)
+    model = torch.jit.load(model_path, map_location="cpu")
     model.eval()
 
     # make prediction
