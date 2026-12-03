@@ -1,4 +1,4 @@
-<tool id="sylph_profile" name="sylph profile" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="23.0">
+<tool id="sylph_profile" name="sylph profile" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="25.1">
     <description>Profile a metagenome including taxonomic and sequence abundances</description>
     <macros>
         <import>macros.xml</import>
@@ -9,40 +9,66 @@
     <required_files>
         <include path="merge_taxonomy.py"/>
     </required_files>
-    <expand macro="stdio"/>
     <command detect_errors="aggressive"><![CDATA[
 #import re
 #from shlex import quote
+##SYMLINK SYLPH DB
 @DB_SELECTOR@
-    #if $database_select.select == 'cached':
-        #set $gtdb_releases = sorted({str(fields.sylph_tax_identifier) for fields in $database_fields if re.fullmatch(r'GTDB_r[0-9]+', str(fields.sylph_tax_identifier))})
-        #if len($gtdb_releases) > 1:
-            #set $message = 'Selected cached indexes use different GTDB taxonomy releases (%s). Choose indexes from one GTDB release per Profile job, or run each release in a separate job.' % ', '.join($gtdb_releases)
-            { printf '%s\n' ${quote($message)} >&2; exit 1; } &&
+##Single input
+        #if $sketch_reads.type_reads == 'single_fastq':
+            @SINGLE_INPUT_FASTQ@
+##Single group
+        #else if $sketch_reads.type_reads == 'single_group_fastq':
+            @SINGLE_GROUP_FASTQ@
+##Paired input
+        #else if $sketch_reads.type_reads == 'paired':
+            @PAIRED@
+##Paired  group
+        #else if $sketch_reads.type_reads == 'paired_group':
+            @PAIRED_GROUP@
         #end if
-    #end if
-@SKETCH_READS@
+##SKETCHING_READS
+        sylph sketch
+        #if $sketch_reads.type_reads == 'single_fastq':
+            $input
+        #else if $sketch_reads.type_reads == 'single_group_fastq':
+            -r $input
+        #else if $sketch_reads.type_reads == 'paired': 
+            -1 $read1
+            -2 $read2
+        #else if $sketch_reads.type_reads == 'paired_group': 
+            -1 $read1
+            -2 $read2
+        #end if
+        -t \${GALAXY_SLOTS:-4}
+        -d sylph_sketches &&
+
+@SKETCH_FASTA@
+
+##MAIN COMMAND
         sylph profile
         #if str($estimate_unknown) == 'Yes':
             --estimate-unknown
         #end if
-        --min-number-kmers $min_num_kmers
+        #if $min_num_kmers:
+            --min-number-kmers ${min_num_kmers}
+        #end if
         -t \${GALAXY_SLOTS:-4}
         -o '$output_sylph_prof'
-        @DB_ARGUMENTS@
+        --databases #echo ' '.join($databases)#
+        -- sylph_sketches/*.sylsp
 
+##SYLPH-TAX COMMAND
     #if $database_select.select == 'cached'
-        ## Use a short relative path for the per-job taxonomy configuration.
+        ## Symlink (rather than copy) the generated config next to the tool
+        ## invocation so SYLPH_TAXONOMY_CONFIG points at a short relative path.
         && ln -s '$config' config.json
         && export SYLPH_TAXONOMY_CONFIG=config.json
         && mkdir -p sylph_taxprof_out
         && sylph-tax taxprof
             '$output_sylph_prof'
             -o sylph_taxprof_out/'sylph_tax_out-'
-            --taxonomy-metadata
-            #for $fields in $database_fields:
-                ${quote(str($fields.sylph_tax_identifier))}
-            #end for
+            --taxonomy-metadata #echo ' '.join($metadata_files)#
         ## sylph-tax omits negative samples. Keep their columns, including when
         ## there are no taxonomy files to pass to the upstream merge command.
         && python '$__tool_directory__/merge_taxonomy.py'
@@ -98,13 +124,10 @@
                 <option value="cached_and_custom">Cached and custom databases</option>
             </param>
             <when value="cached">
-                <param label="Select a sylph database" name="sylph_database" type="select" multiple="true" help="Choose indexes from one GTDB release per Profile job. You can combine index formats from that release.">
-                    <options from_data_table="sylph_databases">
-                        <filter type="regexp" value="^[12]$" column="version"/>
-                        <validator message="No Sylph databases are available" type="no_options"/>
-                    </options>
+                <param label="Select a sylph database" name="sylph_database" type="select" multiple="true" help="For matching taxonomy, choose indexes from a single GTDB release.">
+                    <expand macro="database_options"/>
                 </param>
-                <param label="sylph-tax metadata files" name="sylph_tax_metadata" type="select" help="For GTDB r232, select a taxonomy directory containing gtdb_r232_metadata.tsv.gz.">
+                <param label="sylph-tax metadata files" name="sylph_tax_metadata" type="select" help="For GTDB r232, select the metadata installed by the Sylph taxonomy data manager version 1.9.2 or newer.">
                     <options from_data_table="sylph_tax_database">
                         <filter type="static_value" value="1" column="version"/>
                         <validator message="No Sylph databases are available" type="no_options"/>
@@ -219,14 +242,7 @@
                 </param>
             </conditional>
             <param name="estimate_unknown" value="Yes"/>
-            <!-- Identical sequences compete for the same k-mers. Either source can be reported. -->
-            <output name="output_sylph_prof" ftype="tabular">
-                <assert_contents>
-                    <has_n_lines n="2"/>
-                    <has_text text="Sample_file&#9;Genome_file&#9;Taxonomic_abundance&#9;Sequence_abundance&#9;Adjusted_ANI&#9;True_cov"/>
-                    <has_line_matching expression="^test\.fastq&#9;(custom/)?e\.coli-o157\.fasta\.gz&#9;100\.0000&#9;98\.4299&#9;97\.09&#9;0\.063&#9;.*&#9;NZ_CP017438\.1 Escherichia coli O157:H7 strain 2159 chromosome, complete genome$"/>
-                </assert_contents>
-            </output>
+            <output name="output_sylph_prof" value="output_profile_5.tsv" ftype="tabular"/>
         </test>
         <!-- Test 6 Collection of Paired-end Reads cached db-->
         <test expect_num_outputs="3">
@@ -353,60 +369,6 @@
                 <expand macro="element_assert" name="sylph_tax_out-single_1.fastq.gz.sylphmpa" text="d__Bacteria|p__Proteobacteria"/>
             </output_collection>
         </test>
-        <!-- The legacy index matches the ordinary sample and the two-stage index matches the dot-leading sample. -->
-        <test expect_num_outputs="3">
-            <conditional name="database_select">
-                <param name="select" value="cached"/>
-                <param name="sylph_database" value="sylph_renamed_legacy,synthetic_two_stage"/>
-            </conditional>
-            <conditional name="sketch_reads">
-                <param name="type_reads" value="single_group_fastq"/>
-                <param name="input" value="single_1.fastq.gz,.hidden.fastq.gz" ftype="fastq.gz"/>
-            </conditional>
-            <output name="output_sylph_prof" value="output_profile_cached_indexes.tsv" ftype="tabular" sort="true"/>
-            <output_collection name="sylphmpa_files" type="list" count="2">
-                <expand macro="element_assert" name="sylph_tax_out-_.hidden.fastq.gz.sylphmpa" text="s__Synthetic reference"/>
-                <expand macro="element_assert" name="sylph_tax_out-single_1.fastq.gz.sylphmpa" text="s__Escherichia flexneri"/>
-            </output_collection>
-            <output name="sylph_merge_tax_out">
-                <assert_contents>
-                    <has_line line="clade_name&#9;_.hidden.fastq.gz&#9;single_1.fastq.gz"/>
-                    <has_line_matching expression=".*\|s__Synthetic reference&#9;100\.0&#9;0\.0"/>
-                </assert_contents>
-            </output>
-        </test>
-        <!-- The cached index and both custom FASTAs each contribute distinct hits. -->
-        <test expect_num_outputs="1">
-            <conditional name="database_select">
-                <param name="select" value="cached_and_custom"/>
-                <param name="sylph_database" value="sylph_db"/>
-                <conditional name="sketch_fasta">
-                    <param name="type_fasta" value="single_group_fasta"/>
-                    <param name="input" value="synthetic_reference.fasta.gz,synthetic_contigs.fasta.gz" ftype="fasta.gz"/>
-                </conditional>
-                <param name="compression" value="250"/>
-                <param name="grouped_genomes" value="Yes"/>
-            </conditional>
-            <conditional name="sketch_reads">
-                <param name="type_reads" value="single_group_fastq"/>
-                <param name="input" value="single_1.fastq.gz,synthetic_reads.fastq.gz" ftype="fastq.gz"/>
-            </conditional>
-            <output name="output_sylph_prof" value="output_profile_mixed_indexes.tsv" ftype="tabular" sort="true"/>
-        </test>
-        <!-- A stale data-table entry must fail with an index-loading error. -->
-        <test expect_failure="true">
-            <conditional name="database_select">
-                <param name="select" value="cached"/>
-                <param name="sylph_database" value="stale_two_stage"/>
-            </conditional>
-            <conditional name="sketch_reads">
-                <param name="type_reads" value="single_fastq"/>
-                <param name="input" value="zero_hit.fastq" ftype="fastq"/>
-            </conditional>
-            <assert_stderr>
-                <has_text text="0_sylph_database.syl2db is not a valid two-stage database"/>
-            </assert_stderr>
-        </test>
     </tests>
     <help format="markdown"><![CDATA[
 # What is sylph?
@@ -426,18 +388,12 @@ Sylph is an extremely fast and memory efficient program for profiling and search
 
 -----
 
-# Cached taxonomy
-
-Choose indexes from one GTDB release per Profile job. You can combine legacy (`.syldb`) and two-stage (`.syl2db`) indexes from the same release.
-
-Per-sample taxonomy files and the merged Sylph-tax report are available when you choose **Cached data** and select taxonomy metadata. For GTDB r232, choose **sylph tax database 1.9.2** in **sylph-tax metadata files**. This bundle includes `gtdb_r232_metadata.tsv.gz`.
-
 # Output
 
 Sylph profile outputs a TSV (tab-separated values) file. Each row is one genome detected in the metagenome sample.
 
-- **Sample_file** is the staged FASTQ name derived from the Galaxy dataset name. For a paired collection, it uses the pair name. Galaxy replaces double quotes, slashes, and whitespace with underscores, prefixes names that start with a dot or hyphen with `_`, and adds a FASTQ extension or a numeric suffix where needed. For example, `.hidden.fastq.gz` appears as `_.hidden.fastq.gz`. Cached taxonomy files and merged sample columns use the same staged name.
-- **Genome_file** is the filename of the detected genome. When cached and uploaded references are used together, uploaded references have a `custom/` prefix in this column. If an identical reference sequence is present in both sources, Profile may report a single hit under either source label.
+- **Sample_file**: the filename of the reads/sample.
+- **Genome_file**: the filename of the detected genome.
 - **Taxonomic_abundance**: normalized taxonomic abundance as a percentage. Coverage-normalized - same as MetaPhlAn abundance.
 - **Sequence_abundance**: normalized sequence abundance as a percentage. The "number of reads" assigned to each genome - same as Kraken abundance.
 - **Adjusted_ANI**: adjusted containment ANI estimate.
@@ -458,7 +414,7 @@ Sylph profile outputs a TSV (tab-separated values) file. Each row is one genome 
 - **kmers_reassigned**: the number of k-mers reassigned away from the genome.
 - **Contig_name**: name of the first contig in the genome
 
-If no genomes pass the Sylph profiling threshold, the profile contains only the header row. In cached mode, the taxonomy collection is then empty and the merged report contains a header with `clade_name` and one column per sample. When some samples have hits, samples with no detected genomes retain their merged columns with zero values.
+If no genomes pass the sylph profiling threshold, the profile contains only the header row, the taxonomy collection is empty, and the sylph-tax report contains a header with `clade_name` and one column per sample. In mixed results, samples with no detected genomes retain their columns with zero values.
 
 The metaphlan-style output is formatted similarly to that output by [MetaPhlAn](https://github.com/biobakery/MetaPhlAn/wiki/MetaPhlAn-4).
 This output is *NOT* compatible with Krona directly.
