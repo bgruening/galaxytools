@@ -1,16 +1,17 @@
-<tool id="sylph_profile" name="sylph profile" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="23.0">
+<tool id="sylph_profile" name="sylph profile" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="25.1">
     <description>Profile a metagenome including taxonomic and sequence abundances</description>
     <macros>
         <import>macros.xml</import>
     </macros>
     <expand macro="requirements">
-        <requirement type="package" version="1.2.0">sylph-tax</requirement>
+        <requirement type="package" version="1.9.2">sylph-tax</requirement>
     </expand>
     <required_files>
         <include path="merge_taxonomy.py"/>
     </required_files>
     <command detect_errors="aggressive"><![CDATA[
 #import re
+#from shlex import quote
 ##SYMLINK SYLPH DB
 @DB_SELECTOR@
 ##Single input
@@ -42,41 +43,18 @@
         -t \${GALAXY_SLOTS:-4}
         -d sylph_sketches &&
 
-##Single fasta input
-    #if $database_select.select == 'custom' or $database_select.select == 'cached_and_custom':
-        #if $database_select.type_fasta == 'single_fasta':
-            @SINGLE_INPUT_FASTA@
-##Single fasta group
-        #else if $database_select.type_fasta == 'single_group_fasta':
-            @SINGLE_GROUP_FASTA@
-        #end if
-##SKETCHING_FASTA
-        sylph sketch
-        #if $database_select.type_fasta == 'single_fasta':
-            $input
-        #else if $database_select.type_fasta == 'single_group_fasta':
-            -r $input
-        #end if
-        -t \${GALAXY_SLOTS:-4}
-        -c $compression
-        #if str($database_select.grouped_genomes) == 'Yes':
-            -i
-        #end if
-        -o custom_database &&
-    #end if
+@SKETCH_FASTA@
 
 ##MAIN COMMAND
         sylph profile
         #if str($estimate_unknown) == 'Yes':
             --estimate-unknown
         #end if
-        *.syldb
-        sylph_sketches/*.sylsp
-        #if $min_num_kmers:
-            --min-number-kmers ${min_num_kmers}
-        #end if
+        --min-number-kmers ${min_num_kmers}
         -t \${GALAXY_SLOTS:-4}
         -o '$output_sylph_prof'
+        --databases #echo ' '.join($databases)#
+        -- sylph_sketches/*.sylsp
 
 ##SYLPH-TAX COMMAND
     #if $database_select.select == 'cached'
@@ -88,7 +66,7 @@
         && sylph-tax taxprof
             '$output_sylph_prof'
             -o sylph_taxprof_out/'sylph_tax_out-'
-            --taxonomy-metadata $metadata_files
+            --taxonomy-metadata #echo ' '.join($metadata_files)#
         ## sylph-tax omits negative samples. Keep their columns, including when
         ## there are no taxonomy files to pass to the upstream merge command.
         && python '$__tool_directory__/merge_taxonomy.py'
@@ -144,11 +122,8 @@
                 <option value="cached_and_custom">Cached and custom databases</option>
             </param>
             <when value="cached">
-                <param label="Select a sylph database" name="sylph_database" type="select" multiple="true">
-                    <options from_data_table="sylph_databases">
-                        <filter type="static_value" value="1" column="version"/>
-                        <validator message="No Sylph databases are available" type="no_options"/>
-                    </options>
+                <param label="Select a sylph database" name="sylph_database" type="select" multiple="true" help="For matching taxonomy, choose indexes from a single GTDB release.">
+                    <expand macro="database_options"/>
                 </param>
                 <param label="sylph-tax metadata files" name="sylph_tax_metadata" type="select">
                     <options from_data_table="sylph_tax_database">

@@ -1,24 +1,22 @@
 <macros>
-    <token name="@TOOL_VERSION@">0.8.1</token>
-    <token name="@VERSION_SUFFIX@">1</token>
+    <token name="@TOOL_VERSION@">1.0.0</token>
+    <token name="@VERSION_SUFFIX@">0</token>
     <token name="@LICENSE@">MIT</token>
     <token name="@DB_SELECTOR@"><![CDATA[
+        #set $databases = []
         #if $database_select.select == 'cached' or $database_select.select == 'cached_and_custom':
-            #set $databases = str($database_select.sylph_database.fields.path).split(',')
-            #for $number, $current_db in enumerate($databases):
-                #set $db_name = str($number) + "_sylph_database.syldb"
-                ln -s '$current_db' '$db_name' &&
+            #set $selected = $database_select.sylph_database
+            #set $metadata_files = []
+            #for $number, $value in enumerate($selected):
+                ## Read one row at a time so database paths can contain commas.
+                #set $fields = $selected.SelectToolParameterFieldWrapper($selected.input, $value, None, $selected.compute_environment)
+                #set $suffix = 'syl2db' if str($fields.version) == '2' else 'syldb'
+                #set $db_name = '%d_sylph_database.%s' % ($number, $suffix)
+                ln -s ${quote(str($fields.path))} '$db_name' &&
+                #silent $databases.append($db_name)
+                #silent $metadata_files.append(quote(str($fields.sylph_tax_identifier)))
             #end for
         #end if
-    
-    #if $database_select.select == 'cached'
-        #set $metadata = str($database_select.sylph_database.fields.sylph_tax_identifier).split(',')
-        #set metadata_files = ''
-        #for $number, $current_metadata in enumerate($metadata):
-            #set metadata_files = str($metadata_files) + str($current_metadata) + ' '
-        #end for
-    #end if
-
     ]]></token>
     <token name="@SINGLE_INPUT_FASTQ@"><![CDATA[
         #if $sketch_reads.input.ext == 'fastqsanger'
@@ -107,13 +105,7 @@
         ln -s '$sketch_reads.input.reverse' '$read2' &&
     ]]></token>
     <token name="@SINGLE_INPUT_FASTA@"><![CDATA[
-        #if $sketch_fasta.input.ext == 'fasta'
-            #set $ext = 'fasta'
-        #else if $sketch_fasta.input.ext == 'fasta.gz':
-            #set $ext = 'fasta.gz'
-        #else:
-            #set $ext = str($sketch_fasta.input.ext)
-        #end if
+        #set $ext = str($sketch_fasta.input.ext)
         #if $sketch_fasta.input.element_identifier.endswith('.fasta') or $sketch_fasta.input.element_identifier.endswith('.fasta.gz'):
             #set $input = re.sub(r'\s+', '_', $sketch_fasta.input.element_identifier)
         #else:
@@ -124,13 +116,7 @@
     <token name="@SINGLE_GROUP_FASTA@"><![CDATA[
         #set input = ''
         #for $number, $current_file in enumerate($sketch_fasta.input):
-            #if $sketch_fasta.input.ext == 'fasta'
-                #set $ext = 'fasta'
-            #else if $sketch_fasta.input.ext == 'fasta.gz':
-                #set $ext = 'fasta.gz'
-            #else:
-                #set $ext = str($current_file.ext)
-            #end if
+            #set $ext = str($current_file.ext)
             #if $current_file.element_identifier.endswith('.fasta') or $current_file.element_identifier.endswith('.fasta.gz'):
                 #set $current_input = re.sub(r'\s+', '_', $current_file.element_identifier)
             #else:
@@ -139,6 +125,25 @@
             ln -s '${current_file}' '$current_input' &&
             #set input = str($input) + ' ' + str($current_input)
         #end for
+    ]]></token>
+    <token name="@SKETCH_FASTA@"><![CDATA[
+        #if $database_select.select == 'custom' or $database_select.select == 'cached_and_custom':
+            #set $sketch_fasta = $database_select.sketch_fasta
+            #if $sketch_fasta.type_fasta == 'single_fasta':
+                @SINGLE_INPUT_FASTA@
+            #else:
+                @SINGLE_GROUP_FASTA@
+            #end if
+            sylph sketch
+                -t \${GALAXY_SLOTS:-4}
+                -c $database_select.compression
+                #if str($database_select.grouped_genomes) == 'Yes':
+                    -i
+                #end if
+                -o custom_database
+                -g $input &&
+            #silent $databases.append('custom_database.syldb')
+        #end if
     ]]></token>
     <xml name="requirements">
         <requirements>
@@ -165,6 +170,14 @@
             <xref type="bio.tools">sylph</xref>
         </xrefs>
     </xml>
+    <xml name="database_options">
+        <options from_data_table="sylph_databases">
+            <filter type="regexp" value="^[12]$" column="version"/>
+            <filter type="sort_by" column="sylph_tax_identifier" reverse_sort_order="true"/>
+            <filter type="sort_by" column="version" reverse_sort_order="true"/>
+            <validator message="No Sylph databases are available" type="no_options"/>
+        </options>
+    </xml>
     <xml name="input_database">
         <when value="custom">
             <conditional name="sketch_fasta">
@@ -184,10 +197,7 @@
         </when>
         <when value="cached_and_custom">
             <param label="Select a sylph database" name="sylph_database" type="select" multiple="true" optional="false">
-                <options from_data_table="sylph_databases">
-                    <filter type="static_value" value="1" column="version"/>
-                    <validator message="No Sylph databases are available" type="no_options"/>
-                </options>
+                <expand macro="database_options"/>
             </param>
             <conditional name="sketch_fasta">
                 <param name="type_fasta" type="select" label="Select the type of fasta used">
