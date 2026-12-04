@@ -67,7 +67,9 @@ if not litellm_base_url:
 # timeout. We disable the SDK's internal retries so the loop below owns backoff
 # and logging. Override via LITELLM_REQUEST_TIMEOUT / MAX_RETRIES / MAX_DELAY in
 # the config file or environment.
-request_timeout = float(os.environ.get("LITELLM_REQUEST_TIMEOUT", "600"))
+# 1800 s: a large request can wait that long in a busy provider's queue before
+# its first token, and giving up earlier throws away its place in the queue.
+request_timeout = float(os.environ.get("LITELLM_REQUEST_TIMEOUT", "1800"))
 
 client = OpenAI(
     api_key=litellm_api_key,
@@ -173,10 +175,11 @@ retryable_errors = (
     InternalServerError,
 )
 
-# Timeouts on a long generation usually mean the work exceeds the per-request
-# budget, so re-sending reproduces the same timeout.  Cap timeout retries
-# separately (other transient errors keep the full max_retries budget).
-max_timeout_retries = int(os.environ.get("MAX_TIMEOUT_RETRIES") or config.get("MAX_TIMEOUT_RETRIES", 1))
+# Do not resend after a timeout (ours, or a gateway's 504) by default: the
+# resent request waits in the same queue again, and the provider has already
+# spent GPU time on the one we dropped.  Other transient errors keep the full
+# max_retries budget.
+max_timeout_retries = int(os.environ.get("MAX_TIMEOUT_RETRIES") or config.get("MAX_TIMEOUT_RETRIES", 0))
 timeout_attempts = 0
 
 # We send no max_tokens: a fixed cap is dangerous for reasoning models (e.g.
@@ -406,6 +409,13 @@ for attempt in range(max_retries):
         )
         time.sleep(sleep_time)
     except retryable_errors as e:
+        if getattr(e, "status_code", None) == 504:
+            timeout_attempts += 1
+            if timeout_attempts > max_timeout_retries:
+                sys.exit(
+                    f"The server timed out (504) after {timeout_attempts} attempt(s): {e}. "
+                    "The request may be too large; reduce the input size."
+                )
         if attempt == max_retries - 1:
             sys.exit(
                 f"Max retries ({max_retries}) reached. Last error: "
