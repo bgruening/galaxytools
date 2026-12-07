@@ -12,26 +12,24 @@
     ]]></version_command>
     <command detect_errors="exit_code"><![CDATA[
         #import re
-        #if $output_format == "json":
-            #for $input_file in $input:
-                #if $input_file.ext != "pdf":
-                    echo 'JSON output is only available for PDF input in DataStet @TOOL_VERSION@.' >&2;
-                    exit 2;
-                #end if
-            #end for
+        #if $document.kind == "pdf":
+            #set output_format = str($document.result.format)
+            #if $document.result.format == "json":
+                #set endpoint = "annotateDatasetPDF"
+            #else:
+                #set endpoint = "processDataseerPDF"
+            #end if
+        #else:
+            #set output_format = "tei"
+            #set endpoint = "processDataseerTEI"
         #end if
 
         mkdir -p output &&
         bash '$__tool_directory__/run_datastet_service.sh'
-            $add_paragraph_context
-            #for $index, $input_file in enumerate($input):
-                #if $input_file.ext == "pdf" and $output_format == "json":
-                    #set endpoint = "annotateDatasetPDF"
-                #elif $input_file.ext == "pdf":
-                    #set endpoint = "processDataseerPDF"
-                #else:
-                    #set endpoint = "processDataseerTEI"
-                #end if
+            #if $document.kind == "pdf" and $document.result.format == "json":
+                $document.result.add_paragraph_context
+            #end if
+            #for $index, $input_file in enumerate($document.input):
                 #set position = '%06d' % ($index + 1)
                 #set identifier = re.sub(r'[^A-Za-z0-9_.-]', '_', str($input_file.element_identifier))
                 --endpoint '$endpoint'
@@ -40,13 +38,29 @@
             #end for
     ]]></command>
     <inputs>
-        <param name="input" type="data" format="pdf,tei" multiple="true" label="Scientific article PDFs or TEI XML files"/>
-        <param name="output_format" type="select" label="Output format">
-            <option value="json" selected="true">Dataset annotations JSON</option>
-            <option value="tei">Enriched TEI XML</option>
-        </param>
-        <param argument="addParagraphContext" name="add_paragraph_context" type="boolean" truevalue="--add-paragraph-context 1" falsevalue="--add-paragraph-context 0" checked="false"
-            label="Add paragraph context" help="Only used by the PDF annotation endpoint."/>
+        <conditional name="document">
+            <param name="kind" type="select" label="Input format" help="Choose the format of all files in this job. TEI inputs return enriched TEI XML.">
+                <option value="pdf" selected="true">PDF</option>
+                <option value="tei">TEI XML</option>
+            </param>
+            <when value="pdf">
+                <param name="input" type="data" format="pdf" multiple="true" label="Scientific article PDFs"/>
+                <conditional name="result">
+                    <param name="format" type="select" label="Output format">
+                        <option value="json" selected="true">Dataset annotations JSON</option>
+                        <option value="tei">Enriched TEI XML</option>
+                    </param>
+                    <when value="json">
+                        <param argument="addParagraphContext" name="add_paragraph_context" type="boolean" truevalue="--add-paragraph-context 1" falsevalue="--add-paragraph-context 0" checked="false"
+                            label="Add paragraph context" help="Include surrounding paragraphs in the JSON annotations."/>
+                    </when>
+                    <when value="tei"/>
+                </conditional>
+            </when>
+            <when value="tei">
+                <param name="input" type="data" format="tei" multiple="true" label="Scientific article TEI XML files" help="Returns enriched TEI XML."/>
+            </when>
+        </conditional>
     </inputs>
     <outputs>
         <collection name="output" type="list" label="${tool.name} on ${on_string}: dataset annotations">
@@ -55,8 +69,13 @@
     </outputs>
     <tests>
         <test expect_num_outputs="1">
-            <param name="input" value="sample.pdf" ftype="pdf"/>
-            <param name="output_format" value="json"/>
+            <conditional name="document">
+                <param name="kind" value="pdf"/>
+                <param name="input" value="sample.pdf" ftype="pdf"/>
+                <conditional name="result">
+                    <param name="format" value="json"/>
+                </conditional>
+            </conditional>
             <output_collection name="output" type="list" count="1">
                 <!-- Retain the example output for Tool Tours; assertions check its content more strictly. -->
                 <element name="000001_sample.pdf" file="sample_pdf_dataset_annotations.json" ftype="json" lines_diff="300">
@@ -65,8 +84,10 @@
             </output_collection>
         </test>
         <test expect_num_outputs="1">
-            <param name="input" value="minimal_dataset.tei" ftype="tei"/>
-            <param name="output_format" value="tei"/>
+            <conditional name="document">
+                <param name="kind" value="tei"/>
+                <param name="input" value="minimal_dataset.tei" ftype="tei"/>
+            </conditional>
             <output_collection name="output" type="list" count="1">
                 <element name="000001_minimal_dataset.tei" ftype="tei">
                     <expand macro="tei_assertions"/>
@@ -75,9 +96,14 @@
         </test>
         <!-- Repeated filenames must yield distinct results in a single batch. -->
         <test expect_num_outputs="1">
-            <param name="input" value="sample.pdf,sample.pdf" ftype="pdf"/>
-            <param name="output_format" value="json"/>
-            <param name="add_paragraph_context" value="true"/>
+            <conditional name="document">
+                <param name="kind" value="pdf"/>
+                <param name="input" value="sample.pdf,sample.pdf" ftype="pdf"/>
+                <conditional name="result">
+                    <param name="format" value="json"/>
+                    <param name="add_paragraph_context" value="true"/>
+                </conditional>
+            </conditional>
             <output_collection name="output" type="list" count="2">
                 <element name="000001_sample.pdf" ftype="json">
                     <expand macro="json_assertions"/>
@@ -87,18 +113,25 @@
                 </element>
             </output_collection>
         </test>
-        <!-- A TEI batch can contain both input formats and arbitrary element names. -->
         <test expect_num_outputs="1">
-            <param name="input">
-                <collection type="list">
-                    <element name="TEI article" value="minimal_dataset.tei" ftype="tei"/>
-                    <element name="PDF's article &amp; copy" value="sample.pdf" ftype="pdf"/>
-                </collection>
-            </param>
-            <param name="output_format" value="tei"/>
+            <conditional name="document">
+                <param name="kind" value="pdf"/>
+                <param name="input">
+                    <collection type="list">
+                        <element name="PDF article" value="sample.pdf" ftype="pdf"/>
+                        <element name="PDF's article &amp; copy" value="sample.pdf" ftype="pdf"/>
+                    </collection>
+                </param>
+                <conditional name="result">
+                    <param name="format" value="tei"/>
+                </conditional>
+            </conditional>
             <output_collection name="output" type="list" count="2">
-                <element name="000001_TEI_article" ftype="tei">
-                    <expand macro="tei_assertions"/>
+                <element name="000001_PDF_article" ftype="tei">
+                    <assert_contents>
+                        <is_valid_xml/>
+                        <xml_element path="./{http://www.tei-c.org/ns/1.0}text/{http://www.tei-c.org/ns/1.0}body"/>
+                    </assert_contents>
                 </element>
                 <element name="000002_PDF_s_article___copy" ftype="tei">
                     <assert_contents>
@@ -108,18 +141,24 @@
                 </element>
             </output_collection>
         </test>
-        <!-- Reject the entire JSON batch before processing even the first PDF. -->
-        <test expect_failure="true" expect_exit_code="2">
-            <param name="input">
-                <collection type="list">
-                    <element name="PDF article" value="sample.pdf" ftype="pdf"/>
-                    <element name="TEI article" value="minimal_dataset.tei" ftype="tei"/>
-                </collection>
-            </param>
-            <param name="output_format" value="json"/>
-            <assert_stderr>
-                <has_text text="JSON output is only available for PDF input"/>
-            </assert_stderr>
+        <test expect_num_outputs="1">
+            <conditional name="document">
+                <param name="kind" value="tei"/>
+                <param name="input">
+                    <collection type="list">
+                        <element name="TEI article" value="minimal_dataset.tei" ftype="tei"/>
+                        <element name="TEI's article &amp; copy" value="minimal_dataset.tei" ftype="tei"/>
+                    </collection>
+                </param>
+            </conditional>
+            <output_collection name="output" type="list" count="2">
+                <element name="000001_TEI_article" ftype="tei">
+                    <expand macro="tei_assertions"/>
+                </element>
+                <element name="000002_TEI_s_article___copy" ftype="tei">
+                    <expand macro="tei_assertions"/>
+                </element>
+            </output_collection>
         </test>
     </tests>
     <help format="markdown"><![CDATA[
@@ -127,7 +166,7 @@
 
 PDF input can be processed in two ways. With JSON output, the tool calls ``/service/annotateDatasetPDF`` and returns dataset mentions, coordinates, references, page metadata, and contextual use/create/share scores. With TEI output, the tool calls ``/service/processDataseerPDF`` and returns a TEI document enriched with DataStet annotations.
 
-Select multiple files or a dataset collection to process them in one job. For TEI output, PDF and TEI inputs may be mixed. All files in a JSON batch must be PDFs; a batch containing TEI input is rejected before the service starts.
+Choose **PDF** or **TEI XML** as the input format, then select one or more files or a dataset collection of that format. For PDF inputs, choose JSON annotations or enriched TEI XML as the output format. For TEI XML inputs, the output is always enriched TEI XML. The paragraph context option is available for PDF-to-JSON processing.
 
 TEI input is sent to ``/service/processDataseerTEI`` and returns enriched TEI. DataStet 0.8.1 does not expose a public TEI-to-JSON service route, so JSON output is limited to PDF input.
 
