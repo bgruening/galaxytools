@@ -31,6 +31,11 @@
                 #if $segmentation.species.provided == 'yes':
                     --species-attribute '$segmentation.species.species_attribute'
                     --species-probability-attribute '$segmentation.species.species_probability_attribute'
+                    #if $segmentation.species.names.source == 'file':
+                        --species-names '$segmentation.species.names.species_list'
+                    #else:
+                        --species-names '$segmentation.species.names.source'
+                    #end if
                 #end if
                 #if str($segmentation.score_attribute):
                     --score-attribute '$segmentation.score_attribute'
@@ -64,7 +69,7 @@
                     <validator type="regex" message="Letters, digits and underscores, starting with a letter; not a reserved name">^(?!PredInstance_\Z)[A-Za-z][A-Za-z0-9_]{0,63}\Z</validator>
                 </param>
                 <conditional name="species">
-                    <param name="provided" type="select" label="Species prediction" help="Per-point species ID and probability dimensions of this segmentation, for example from 3Dtrees: DetailView. IDs are named with the 33 DetailView classes.">
+                    <param name="provided" type="select" label="Species prediction" help="Per-point species ID and probability dimensions of this segmentation, for example from 3Dtrees: DetailView.">
                         <option value="no" selected="true">No</option>
                         <option value="yes">Yes</option>
                     </param>
@@ -76,6 +81,18 @@
                         <param argument="--species-probability-attribute" type="text" value="species_prob_FM" label="Species probability dimension">
                             <validator type="regex" message="Letters, digits and underscores, starting with a letter">^[A-Za-z][A-Za-z0-9_]{0,63}\Z</validator>
                         </param>
+                        <conditional name="names">
+                            <param name="source" type="select" label="Species names" help="The list that names this segmentation's species IDs.">
+                                <option value="detailview" selected="true">DetailView (33 classes, built in)</option>
+                                <option value="file">Own species list</option>
+                                <option value="none">None (IDs only)</option>
+                            </param>
+                            <when value="detailview"/>
+                            <when value="file">
+                                <param name="species_list" type="data" format="csv,tabular" label="Species list" help="CSV or tab-separated with species_id and scientific_name (or DetailView's species column); common_name, taxonomy_version and model_version optional."/>
+                            </when>
+                            <when value="none"/>
+                        </conditional>
                     </when>
                 </conditional>
                 <param argument="--score-attribute" type="text" value="" optional="true" label="Prediction score dimension" help="Leave empty, or name the per-point prediction score dimension of this segmentation, for example PredScore_FM. Adds pred_score_values: every distinct score of the tree with its point count.">
@@ -339,6 +356,35 @@
                 </assert_contents>
             </output>
         </test>
+        <test expect_num_outputs="4">
+            <!-- Own species list: ID 3 is not in it and stays unnamed -->
+            <param name="point_cloud" value="forest_plot.copc.laz" ftype="laz"/>
+            <section name="instances">
+                <repeat name="segmentations">
+                    <param name="instance_attribute" value="PredInstance_FM"/>
+                    <conditional name="species">
+                        <param name="provided" value="yes"/>
+                        <param name="species_attribute" value="species_id_FM"/>
+                        <param name="species_probability_attribute" value="species_prob_FM"/>
+                        <conditional name="names">
+                            <param name="source" value="file"/>
+                            <param name="species_list" value="species_list.csv" ftype="csv"/>
+                        </conditional>
+                    </conditional>
+                </repeat>
+                <conditional name="csp">
+                    <param name="enable" value="no"/>
+                </conditional>
+            </section>
+            <output name="inventory" ftype="csv">
+                <assert_contents>
+                    <has_n_lines n="4"/>
+                    <has_line_matching expression="FM,PredInstance_FM,11,1,.*,Fagus sylvatica,GBIF 2026-01,Example model 1\.0,European beech,.*"/>
+                    <has_line_matching expression="FM,PredInstance_FM,12,2,.*,Picea abies,GBIF 2026-01,Example model 1\.0,Norway spruce,.*"/>
+                    <has_line_matching expression="FM,PredInstance_FM,13,3,.*,-?\d+\.\d+,-?\d+\.\d+,,,,,.*"/>
+                </assert_contents>
+            </output>
+        </test>
         <test expect_failure="true" expect_exit_code="1">
             <param name="point_cloud" value="forest_plot.copc.laz" ftype="laz"/>
             <section name="instances">
@@ -382,8 +428,11 @@ described in the [tool README](https://github.com/3dTrees-earth/3dtrees_CSP_Stan
   `PredInstance_SAT`, `PredInstance_FM`), optionally with its species ID and
   probability dimensions and its prediction score dimension (for example
   `PredScore_FM`), and with its own non-tree IDs (default 0). Each dimension
-  only once. Species IDs are named with DetailView's 33 classes (its
-  `lookup.csv`, built into the tool); 255 (no prediction) stays unnamed.
+  only once. Each species prediction has its own **Species names**:
+  DetailView's 33 classes (default, its `lookup.csv` built into the tool), an
+  own list (`species_id` and `scientific_name`) for another species model, or
+  none. IDs missing from the list, such as DetailView's 255 (no prediction),
+  stay unnamed.
 - **CSP segmentation** (default No): Yes adds a `PredInstance_CSP`
   segmentation, seeded from point density or a supplied seed table. CSP keeps
   the whole cloud in memory, so use it for plot-sized clouds.
