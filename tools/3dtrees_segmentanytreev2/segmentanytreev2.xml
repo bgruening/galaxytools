@@ -1,0 +1,104 @@
+<tool id="3dtrees_segmentanytreev2" name="3Dtrees: SegmentAnyTreeV2" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="24.2">
+    <description>individual tree and semantic segmentation of forest point clouds</description>
+    <macros>
+        <token name="@TOOL_VERSION@">2.0.0</token>
+        <token name="@VERSION_SUFFIX@">0</token>
+        <xml name="dim_name">
+            <validator type="regex" message="Letters, digits and underscores, starting with a letter or underscore, at most 32 characters.">^[A-Za-z_][A-Za-z0-9_]{0,31}\Z</validator>
+        </xml>
+    </macros>
+    <requirements>
+        <container type="singularity">oras://ghcr.io/3dtrees-earth/segmentanytreev2:@TOOL_VERSION@-sif</container>
+        <container type="docker">ghcr.io/3dtrees-earth/segmentanytreev2:@TOOL_VERSION@</container>
+        <resource type="cuda_compute_capability">7.0</resource>
+        <resource type="cuda_device_count_min">1</resource>
+        <resource type="cuda_device_count_max">1</resource>
+    </requirements>
+    <version_command>python /src/run.py --version</version_command>
+    <command detect_errors="exit_code"><![CDATA[
+ln -s '$input' 'input.${input.ext}' &&
+python -u /src/run.py
+    --dataset-path 'input.${input.ext}'
+    --output-dir output_dir
+    --weights '$weights'
+    $tta
+    --instance-dim '$instance_dim'
+    --semantic-dim '$semantic_dim'
+    ]]></command>
+    <environment_variables>
+        <environment_variable name="OMP_NUM_THREADS">\${GALAXY_SLOTS:-4}</environment_variable>
+        <environment_variable name="SATV2_OPT_THREADS">\${GALAXY_SLOTS:-4}</environment_variable>
+    </environment_variables>
+    <inputs>
+        <param name="input" type="data" format="laz,las" label="Point cloud" help="One forest plot or tile in metres, z up, ground included, e.g. a 10 cm SmartTile tile."/>
+        <param argument="--weights" type="select" label="Model">
+            <option value="v3" selected="true">Trained on FOR-instance v3 (default)</option>
+            <option value="v2">Trained on the FOR-instanceV2 training split only</option>
+        </param>
+        <param argument="--tta" type="boolean" truevalue="--tta" falsevalue="" checked="false" label="4-rotation test-time augmentation" help="Predicts at 0, 90, 180 and 270 degrees and fuses the results: about 4 times slower, slightly better."/>
+        <param argument="--instance-dim" type="text" value="PredInstance_SATv2" label="Tree id dimension" help="Extra dimension with the tree id of every point, 0 = no tree.">
+            <expand macro="dim_name"/>
+        </param>
+        <param argument="--semantic-dim" type="text" value="PredSemantic_SATv2" label="Semantic class dimension" help="Extra dimension with 0 ground, 1 wood, 2 leaf.">
+            <expand macro="dim_name"/>
+        </param>
+    </inputs>
+    <outputs>
+        <data name="segmented" format="laz" from_work_dir="output_dir/input_segmentanytreev2.laz" label="${tool.name} on ${on_string}: Segmented point cloud"/>
+        <data name="trees" format="csv" from_work_dir="output_dir/input_trees.csv" label="${tool.name} on ${on_string}: Trees"/>
+    </outputs>
+    <tests>
+        <test expect_exit_code="3" expect_failure="true">
+            <param name="input" value="mikro" ftype="laz"/>
+            <param name="weights" value="v2"/>
+            <param name="tta" value="true"/>
+            <assert_command>
+                <has_text text="--weights 'v2'"/>
+                <has_text text="--tta"/>
+                <has_text text="--instance-dim 'PredInstance_SATv2'"/>
+                <has_text text="--semantic-dim 'PredSemantic_SATv2'"/>
+            </assert_command>
+            <assert_stderr>
+                <has_text text="SegmentAnyTreeV2 needs a CUDA GPU"/>
+            </assert_stderr>
+        </test>
+        <test expect_exit_code="2" expect_failure="true">
+            <param name="input" value="mikro" ftype="laz"/>
+            <param name="instance_dim" value="Pred_SATv2"/>
+            <param name="semantic_dim" value="Pred_SATv2"/>
+            <assert_stderr>
+                <has_text text="instance and semantic dimension names must differ"/>
+            </assert_stderr>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+## What it does
+
+Segments individual trees in one forest point cloud with
+[SegmentAnyTreeV2](https://github.com/3dTrees-earth/SegmentAnyTreeV2) and labels every point with its tree and its
+class: ground, wood or leaf. The model was trained on terrestrial, mobile, UAV and airborne laser scanning of boreal,
+temperate and tropical forests; it works best on similar data.
+
+## Input
+
+One LAS or LAZ file of a plot or tile in metres with z up, ground points included. Large tiles are processed in
+overlapping 12 m windows, so GPU memory does not grow with the tile size. Needs one CUDA GPU (a 16 GB Tesla T4 is
+enough).
+
+## Outputs
+
+- **Segmented point cloud**: every input point and attribute, plus the tree id (0 = no tree) and the semantic class
+  (0 ground, 1 wood, 2 leaf) as extra dimensions.
+- **Trees**: one row per tree with its point count, top position, base height, height and confidence score.
+
+Details, benchmarks and the image are described in the
+[tool repository](https://github.com/3dTrees-earth/SegmentAnyTreeV2).
+    ]]></help>
+    <creator>
+        <person name="Kilian Gerberding" email="kilian.gerberding@geosense.uni-freiburg.de" url="https://orcid.org/0009-0002-5001-2571"/>
+        <organization name="3Dtrees-Team, University of Freiburg" url="https://github.com/3dTrees-earth"/>
+    </creator>
+    <citations>
+        <citation type="doi">10.48550/arXiv.2606.08206</citation>
+    </citations>
+</tool>
