@@ -39,23 +39,23 @@ def zipper(dir, zip_file):
     return zip_file
 
 
-def build_genome_dir(genome_file):
+def build_genome_dir(genome_file, logger, genome_ext=None):
     tmp_genome_dir = tempfile.mkdtemp(prefix="tmp")
     genome_path = os.path.join(
         tmp_genome_dir, ".".join(os.path.split(genome_file)[1].split(".")[:-1])
     )
     try:
-        # Create a hard link pointing to genome_file named 'genome_path'.fa.
+        # Create a symlink pointing to genome_file named 'genome_path'.fa(.gz).
         # A gzipped reference keeps its .gz suffix: the Rust bismark suite
         # only decompresses genome files whose name ends in .gz.
-        if genome_file.endswith(".gz"):
+        if genome_file.endswith(".gz") or genome_ext == "fasta.gz":
             os.symlink(genome_file, genome_path + ".fa.gz")
         else:
             os.symlink(genome_file, genome_path + ".fa")
     except Exception as e:
         if os.path.exists(tmp_genome_dir):
             shutil.rmtree(tmp_genome_dir)
-        stop_err("Error in linking the reference database!\n%s" % e)
+        stop_err(logger, "Error in linking the reference database!\n%s" % e)
     return tmp_genome_dir
 
 
@@ -77,6 +77,7 @@ def __main__():
     parser.add_argument("--coverage_file", dest="coverage_file")
 
     parser.add_argument("--genome_file", dest="genome_file")
+    parser.add_argument("--genome_ext", dest="genome_ext")
     parser.add_argument("--cx_context", action="store_true")
 
     parser.add_argument("--comprehensive", action="store_true")
@@ -133,7 +134,7 @@ def __main__():
         cmd.append("--report")
     tmp_genome_dir = None
     if args.cytosine_report:
-        tmp_genome_dir = build_genome_dir(args.genome_file)
+        tmp_genome_dir = build_genome_dir(args.genome_file, logger, args.genome_ext)
         if args.cx_context:
             cmd.extend(
                 [

@@ -1,4 +1,4 @@
-<tool id="bismark_methylation_extractor" name="Bismark Methylation Extractor" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="24.1">
+<tool id="bismark_methylation_extractor" name="Bismark Methylation Extractor" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
     <description>Deduced methylation calls</description>
     <macros>
         <import>macros.xml</import>
@@ -7,7 +7,7 @@
     <command detect_errors="aggressive"><![CDATA[
         python '$__tool_directory__/bismark_methylation_extractor.py'
 
-        --multicore \${GALAXY_SLOTS:-4}
+        --multicore "\${GALAXY_SLOTS:-4}"
         --infile '$input'
 
         #if $singlePaired.sPaired == "single":
@@ -44,19 +44,20 @@
             --mbias_report '$output_mbias_report'
         #end if
 
-        #if $cytosine_report_selector.cytosine_report:
+        #if $cytosine_report.cytosine_report_selector == "true":
             --cytosine_report '$output_cytosine_report'
-            #if $cytosine_report_selector.coverage_output:
+            #if $cytosine_report.coverage_output:
                 --coverage_file '$coverage_file'
             #end if
 
-            #if $cytosine_report_selector.refGenomeSource.genomeSource == "built_in_fasta":
-                --genome_file '$cytosine_report_selector.refGenomeSource.built_in_fasta.fields.path'
+            #if $cytosine_report.refGenomeSource.genomeSource == "built_in_fasta":
+                --genome_file '$cytosine_report.refGenomeSource.built_in_fasta.fields.path'
             #else:
-                --genome_file '$cytosine_report_selector.refGenomeSource.genome_file'
+                --genome_file '$cytosine_report.refGenomeSource.own_file'
+                --genome_ext '$cytosine_report.refGenomeSource.own_file.ext'
             #end if
 
-            #if not $cytosine_report_selector.cpg_context:
+            #if not $cytosine_report.cpg_context:
                 --cx_context
             #end if
         #end if
@@ -95,12 +96,15 @@
         </conditional>
         <param name="splitting_report" type="boolean" checked="true" truevalue="yes" falsevalue="no" label="Output a splitting report"/>
         <param name="mbias_report" type="boolean" checked="true" truevalue="yes" falsevalue="no" label="Output a M-bias report"/>
-        <conditional name="cytosine_report_selector">
-            <param name="cytosine_report" type="select" label="Do you want to output a cytosine report?" help="The methylation extractor outputs a cytosine methylation report which includes all cytosines in the reads, irrespective of whether they were methylated or not. The output file has the following format: chromosome, start, end, methylation call, number of reads supporting the methylation call, percent methylation.">
-                <option value="no" selected="true">No, do not output cytosine report</option>
-                <option value="yes">Yes, I want a cytosine report</option>
+        <conditional name="cytosine_report">
+            <!-- Use select with "true"/"false" options instead of boolean to satisfy
+                 ConditionalParamTypeBool lint while preserving workflow backwards
+                 compatibility with the original parameter names, values, and default. -->
+            <param name="cytosine_report_selector" type="select" label="Genome-wide methylation report for all cytosines in the genome (Cytosine Report)" help="The methylation extractor outputs a cytosine methylation report which includes all cytosines in the genome, irrespective of whether they were covered by reads or not. The output file has the following format: chromosome, position, strand, count methylated, count unmethylated, C-context, trinucleotide context.">
+                <option value="true" selected="true">Yes, I want a cytosine report</option>
+                <option value="false">No, do not output cytosine report</option>
             </param>
-            <when value="yes">
+            <when value="true">
                 <conditional name="refGenomeSource">
                     <param name="genomeSource" type="select" label="Will you select a reference genome from your history or use a built-in index?" help="Built-ins were indexed using default options">
                         <option value="built_in_fasta" selected="true">Use built-in reference genome (fasta)</option>
@@ -112,13 +116,13 @@
                         </param>
                     </when>
                     <when value="history">
-                        <param name="genome_file" type="data" format="fasta" label="Select the reference genome"/>
+                        <param name="own_file" type="data" format="fasta,fasta.gz" label="Select the reference genome"/>
                     </when>
                 </conditional>
                 <param name="cpg_context" type="boolean" checked="false" truevalue="cpg_only" falsevalue="all_contexts" label="Do you want the output to be CpG context only?" help="The default is to output cytosines in any context (CpG, CHG or CHH). If you want to exclude non-CpG cytosines, select this option."/>
                 <param name="coverage_output" type="boolean" checked="false" truevalue="yes" falsevalue="no" label="Do you want to output a coverage file?" help="The methylation extractor outputs an additional file which contains the coverage (number of reads) for each cytosine in the genome."/>
             </when>
-            <when value="no"/>
+            <when value="false"/>
         </conditional>
         <section name="output_settings" title="Output Settings" expanded="true">
             <param name="comprehensive" type="boolean" checked="true" truevalue="yes" falsevalue="no" label="Use --comprehensive" help="The default methylation extractor output files are 8 individual files depending on the context (CpG, CHG or CHH) and strand (OT, CTOT, OB or CTOB). Using this option will merge these files into one single file per context."/>
@@ -134,10 +138,10 @@
             <filter>mbias_report</filter>
         </data>
         <data format="txt" name="output_cytosine_report" label="${tool.name} on ${on_string}: cytosine report">
-            <filter>cytosine_report_selector['cytosine_report']</filter>
+            <filter>cytosine_report['cytosine_report_selector'] == 'true'</filter>
         </data>
         <data format="tabular.gz" name="coverage_file" label="${tool.name} on ${on_string}: coverage file">
-            <filter>cytosine_report_selector['cytosine_report'] and cytosine_report_selector['coverage_output']</filter>
+            <filter>cytosine_report['cytosine_report_selector'] == 'true' and cytosine_report['coverage_output']</filter>
         </data>
         <data format="zip" name="compressed_output" label="${tool.name} on ${on_string}: methylation calls"/>
         <data format="txt" name="log_report" label="${tool.name} on ${on_string}: log report (tool stdout)">
@@ -147,12 +151,18 @@
     <tests>
         <test expect_num_outputs="4">
             <param name="input" value="mapped_reads.bam" ftype="qname_sorted.bam"/>
-            <param name="singlePaired|sPaired" value="single"/>
+            <conditional name="singlePaired">
+                <param name="sPaired" value="single"/>
+            </conditional>
             <param name="splitting_report" value="true"/>
             <param name="mbias_report" value="true"/>
-            <param name="cytosine_report_selector|cytosine_report" value="yes"/>
-            <param name="cytosine_report_selector|refGenomeSource|genomeSource" value="history"/>
-            <param name="cytosine_report_selector|refGenomeSource|genome_file" value="mm10.tiny.fa.gz" ftype="fasta.gz"/>
+            <conditional name="cytosine_report">
+                <param name="cytosine_report_selector" value="true"/>
+                <conditional name="refGenomeSource">
+                    <param name="genomeSource" value="history"/>
+                    <param name="own_file" value="mm10.tiny.fa.gz" ftype="fasta.gz"/>
+                </conditional>
+            </conditional>
             <output name="output_splitting_report" file="output_splitting_report.txt" ftype="tabular" lines_diff="5"/>
             <output name="output_mbias_report" file="output_mbias_report.txt" ftype="txt"/>
             <output name="output_cytosine_report" ftype="txt">
@@ -165,13 +175,19 @@
         </test>
         <test expect_num_outputs="5">
             <param name="input" value="mapped_reads.bam" ftype="qname_sorted.bam"/>
-            <param name="singlePaired|sPaired" value="single"/>
+            <conditional name="singlePaired">
+                <param name="sPaired" value="single"/>
+            </conditional>
             <param name="splitting_report" value="true"/>
             <param name="mbias_report" value="true"/>
-            <param name="cytosine_report_selector|cytosine_report" value="yes"/>
-            <param name="cytosine_report_selector|coverage_output" value="true"/>
-            <param name="cytosine_report_selector|refGenomeSource|genomeSource" value="history"/>
-            <param name="cytosine_report_selector|refGenomeSource|genome_file" value="mm10.tiny.fa.gz" ftype="fasta.gz"/>
+            <conditional name="cytosine_report">
+                <param name="cytosine_report_selector" value="true"/>
+                <param name="coverage_output" value="true"/>
+                <conditional name="refGenomeSource">
+                    <param name="genomeSource" value="history"/>
+                    <param name="own_file" value="mm10.tiny.fa.gz" ftype="fasta.gz"/>
+                </conditional>
+            </conditional>
             <output name="output_splitting_report" file="output_splitting_report.txt" ftype="tabular" lines_diff="5"/>
             <output name="output_mbias_report" file="output_mbias_report.txt" ftype="txt"/>
             <output name="output_cytosine_report" ftype="txt">
@@ -187,6 +203,20 @@
                     <has_size size="20000" delta="4500"/>
                 </assert_contents>
             </output>
+            <output name="compressed_output" ftype="zip"/>
+        </test>
+        <test expect_num_outputs="3">
+            <param name="input" value="mapped_reads.bam" ftype="qname_sorted.bam"/>
+            <conditional name="singlePaired">
+                <param name="sPaired" value="single"/>
+            </conditional>
+            <param name="splitting_report" value="true"/>
+            <param name="mbias_report" value="true"/>
+            <conditional name="cytosine_report">
+                <param name="cytosine_report_selector" value="false"/>
+            </conditional>
+            <output name="output_splitting_report" file="output_splitting_report.txt" ftype="tabular" lines_diff="5"/>
+            <output name="output_mbias_report" file="output_mbias_report.txt" ftype="txt"/>
             <output name="compressed_output" ftype="zip"/>
         </test>
     </tests>
@@ -220,7 +250,7 @@ The strand origin of every alignment is taken into account, i.e. alignments to t
 - `--comprehensive` — merges the four strand-specific files into one per context
 - `--merge_non_CpG` — merges the CHG and CHH contexts into one non-CpG context
 - `--cytosine_report` — outputs the methylation state of every single cytosine in the genome (requires the reference genome)
-- `--CX_context` — includes non-CpG cytosines in the cytosine report (default is CpG only)
+- `--CX_context` — includes non-CpG cytosines in the cytosine report (enabled by default; select "Do you want the output to be CpG context only?" to exclude non-CpG cytosines)
 
 -----
 

@@ -38,6 +38,7 @@ def __main__():
 
     # input options
     parser.add_argument("--own-file", dest="own_file", help="")
+    parser.add_argument("--own-file-ext", dest="own_file_ext", help="")
     parser.add_argument(
         "-D",
         "--indexes-path",
@@ -175,10 +176,10 @@ def __main__():
             tmp_index_dir, ".".join(os.path.split(args.own_file)[1].split(".")[:-1])
         )
         try:
-            # Create a hard link pointing to args.own_file named 'index_path'.fa.
+            # Create a symlink pointing to args.own_file named 'index_path'.fa(.gz).
             # A gzipped reference keeps its .gz suffix: the Rust bismark suite
             # only decompresses genome files whose name ends in .gz.
-            if args.own_file.endswith(".gz"):
+            if args.own_file.endswith(".gz") or args.own_file_ext == "fasta.gz":
                 os.symlink(args.own_file, index_path + ".fa.gz")
             else:
                 os.symlink(args.own_file, index_path + ".fa")
