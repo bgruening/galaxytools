@@ -10,7 +10,6 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-from scipy.stats import gaussian_kde
 
 
 FilePath = Union[str, Path]
@@ -100,12 +99,15 @@ def calculate_metrics(actual: np.ndarray, predicted: np.ndarray) -> Metrics:
     residual = predicted - actual
     squared_error = np.sum(residual**2)
     total_variation = np.sum((actual - actual.mean()) ** 2)
+    pearson, spearman = calculate_correlations(actual, predicted)
     return {
         "N": len(actual),
         "R2": 1 - squared_error / total_variation if total_variation > 0 else np.nan,
         "MAE": np.mean(np.abs(residual)),
         "RMSE": np.sqrt(np.mean(residual**2)),
         "Bias": np.mean(residual),
+        "Pearson_r": pearson,
+        "Spearman_rho": spearman,
     }
 
 
@@ -311,7 +313,9 @@ def estimate_joint_density(
             "Joint KDE is undefined for constant or perfectly collinear values."
         )
     try:
-        estimator = gaussian_kde(samples, bw_method="scott")
+        # Scott's factor is n**(-1/(d+4)); d=2 for true/predicted pairs.
+        covariance = np.cov(samples) * len(data.actual) ** (-1.0 / 3.0)
+        cholesky = np.linalg.cholesky(covariance)
     except (ValueError, np.linalg.LinAlgError) as exc:
         raise ValueError(
             "Joint KDE is undefined for constant or perfectly collinear values."
@@ -320,10 +324,23 @@ def estimate_joint_density(
     coordinates = np.linspace(*data.axis_bounds, grid_size)
     x_grid, y_grid = np.meshgrid(coordinates, coordinates)
     positions = np.vstack([x_grid.ravel(), y_grid.ravel()])
+    center = samples.mean(axis=1, keepdims=True)
+    whitened_samples = np.linalg.solve(cholesky, samples - center)
+    whitened_positions = np.linalg.solve(cholesky, positions - center)
+    normalizer = 2 * np.pi * np.prod(np.diag(cholesky)) * len(data.actual)
     density = np.empty(positions.shape[1])
-    for start in range(0, positions.shape[1], 1024):
-        stop = start + 1024
-        density[start:stop] = estimator(positions[:, start:stop])
+    # Limit pairwise distances to roughly 16 MiB, even for large input tables.
+    batch_size = max(1, min(256, 2_000_000 // len(data.actual)))
+    for start in range(0, positions.shape[1], batch_size):
+        stop = start + batch_size
+        squared_distance = np.zeros((len(data.actual), positions[:, start:stop].shape[1]))
+        for axis in range(2):
+            difference = (
+                whitened_samples[axis, :, None]
+                - whitened_positions[axis, None, start:stop]
+            )
+            squared_distance += difference ** 2
+        density[start:stop] = np.exp(-0.5 * squared_distance).sum(axis=0) / normalizer
     return coordinates, density.reshape(grid_size, grid_size)
 
 
