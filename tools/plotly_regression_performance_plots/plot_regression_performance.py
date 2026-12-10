@@ -1,4 +1,4 @@
-"""Generate interactive regression diagnostics from paired tabular datasets."""
+"""Generate interactive regression plots from true and predicted targets."""
 
 import argparse
 from dataclasses import dataclass
@@ -152,13 +152,20 @@ def save_figure(
         plot_bgcolor="white",
         font=dict(family="Arial, Helvetica, sans-serif", size=15, color=COLORS["text"]),
         title=dict(
-            x=0.5, xanchor="center", xref="container",
+            x=0.5,
+            xanchor="center",
+            xref="container",
             font=dict(size=20, color=COLORS["text"]),
         ),
         colorway=[COLORS["actual"], COLORS["predicted"], COLORS["residual"]],
         legend=dict(
-            bgcolor="rgba(255,255,255,0.9)", font=dict(size=13),
-            orientation="h", x=0.5, xanchor="center", y=-0.25, yanchor="top",
+            bgcolor="rgba(255,255,255,0.9)",
+            font=dict(size=13),
+            orientation="h",
+            x=0.5,
+            xanchor="center",
+            y=-0.25,
+            yanchor="top",
         ),
         margin=dict(t=100, b=140, l=85, r=85),
     )
@@ -270,7 +277,7 @@ def annotate_metrics(figure: go.Figure, score: Metrics, data: RegressionData) ->
             f'R²={r2}<br>MAE={score["MAE"]:.3g}'
             f'<br>RMSE={score["RMSE"]:.3g}<br>Bias={score["Bias"]:.3g}'
             f"<br>Pearson r = {pearson_label}<br>Spearman ρ = {spearman_label}"
-            f'<br>N={score["N"]:d}' 
+            f'<br>N={score["N"]:d}'
         ),
         showarrow=False,
         xanchor="left",
@@ -366,13 +373,15 @@ def estimate_joint_density(
     batch_size = max(1, min(256, 2_000_000 // len(data.actual)))
     for start in range(0, positions.shape[1], batch_size):
         stop = start + batch_size
-        squared_distance = np.zeros((len(data.actual), positions[:, start:stop].shape[1]))
+        squared_distance = np.zeros(
+            (len(data.actual), positions[:, start:stop].shape[1])
+        )
         for axis in range(2):
             difference = (
                 whitened_samples[axis, :, None]
                 - whitened_positions[axis, None, start:stop]
             )
-            squared_distance += difference ** 2
+            squared_distance += difference**2
         density[start:stop] = np.exp(-0.5 * squared_distance).sum(axis=0) / normalizer
     return coordinates, density.reshape(grid_size, grid_size)
 
@@ -450,9 +459,7 @@ def create_kde_plot(data: RegressionData) -> go.Figure:
         bgcolor="rgba(255,255,255,0.95)",
         font=dict(size=14, color=COLORS["text"]),
     )
-    figure.update_layout(
-        title="True vs predicted — KDE density contours"
-    )
+    figure.update_layout(title="True vs predicted — KDE density contours")
     return figure
 
 
@@ -544,7 +551,9 @@ def quantile_groups(values: np.ndarray, max_bins: int) -> List[np.ndarray]:
     Duplicate edges are collapsed. Constant values form one group, so even a
     single observation remains visible rather than being dropped by binning.
     """
-    edges = np.unique(np.quantile(values, np.linspace(0, 1, min(max_bins, len(values)) + 1)))
+    edges = np.unique(
+        np.quantile(values, np.linspace(0, 1, min(max_bins, len(values)) + 1))
+    )
     if len(edges) == 1:
         return [np.arange(len(values))]
     assignments = np.searchsorted(edges[1:-1], values, side="left")
@@ -561,15 +570,24 @@ def create_calibration_plot(data: RegressionData) -> go.Figure:
     mean_predicted = [float(data.predicted[group].mean()) for group in groups]
     mean_actual = [float(data.actual[group].mean()) for group in groups]
     details = [
-        [len(group), float(data.predicted[group].min()), float(data.predicted[group].max())]
+        [
+            len(group),
+            float(data.predicted[group].min()),
+            float(data.predicted[group].max()),
+        ]
         for group in groups
     ]
     figure = go.Figure(
         go.Scatter(
-            x=mean_actual, y=mean_predicted, mode="lines+markers",
-            name="Binned means", customdata=details,
+            x=mean_actual,
+            y=mean_predicted,
+            mode="lines+markers",
+            name="Binned means",
+            customdata=details,
             line=dict(color=COLORS["actual"], width=2.5),
-            marker=dict(color=COLORS["predicted"], size=9, line=dict(color="white", width=1)),
+            marker=dict(
+                color=COLORS["predicted"], size=9, line=dict(color="white", width=1)
+            ),
             hovertemplate=(
                 "Mean true: %{x:.4g}<br>Mean predicted: %{y:.4g}"
                 "<br>N: %{customdata[0]:.0f}"
@@ -583,7 +601,12 @@ def create_calibration_plot(data: RegressionData) -> go.Figure:
     figure.update_yaxes(title_text="Mean predicted value")
     figure.update_layout(title="Binned prediction calibration")
     figure.add_annotation(
-        x=0.5, y=1.08, xref="paper", yref="paper", showarrow=False, xanchor="center",
+        x=0.5,
+        y=1.08,
+        xref="paper",
+        yref="paper",
+        showarrow=False,
+        xanchor="center",
         text=f"{len(groups)} prediction quantile bins",
         font=dict(size=12, color=COLORS["text"]),
     )
@@ -602,14 +625,22 @@ def create_error_by_target_plot(data: RegressionData) -> go.Figure:
         color = box_colors[index]
         figure.add_trace(
             go.Box(
-                y=residual[group], name=label, showlegend=False,
-                boxpoints="outliers", line=dict(color=color, width=2),
-                fillcolor=color, opacity=0.75,
+                y=residual[group],
+                name=label,
+                showlegend=False,
+                boxpoints="outliers",
+                line=dict(color=color, width=2),
+                fillcolor=color,
+                opacity=0.75,
                 marker=dict(color=color, size=5),
             )
         )
-    figure.add_hline(y=0, line_dash="dash", line_color=COLORS["reference"], line_width=2)
-    figure.update_xaxes(title_text="True-value quantile bins (observed ranges)", type="category")
+    figure.add_hline(
+        y=0, line_dash="dash", line_color=COLORS["reference"], line_width=2
+    )
+    figure.update_xaxes(
+        title_text="True-value quantile bins (observed ranges)", type="category"
+    )
     figure.update_yaxes(title_text=RESIDUAL_LABEL)
     figure.update_layout(title="Prediction errors by target range")
     return figure
