@@ -502,7 +502,6 @@ def create_rec_plot(data: RegressionData) -> go.Figure:
     return figure
 
 
-
 def quantile_groups(values: np.ndarray, max_bins: int) -> List[np.ndarray]:
     """Return nonempty quantile groups without splitting equal-valued samples.
 
