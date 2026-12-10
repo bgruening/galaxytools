@@ -14,7 +14,9 @@ from plotly.subplots import make_subplots
 
 FilePath = Union[str, Path]
 Metrics = Dict[str, Union[int, float]]
-RESIDUAL_LABEL = "Residual (predicted − actual)"
+RESIDUAL_LABEL = "Residual (predicted − true)"
+SINGLE_PLOT_WIDTH = 1100
+SINGLE_PLOT_HEIGHT = 900
 
 # Distinct blue, vermilion and green inks for figures and vector exports.
 COLORS = {
@@ -73,7 +75,7 @@ def load_values(
     predicted = pd.read_csv(prediction_file, sep="\t", header=0 if header else None)
     if len(actual) != len(predicted) or len(actual) == 0:
         raise ValueError(
-            "Actual and predicted files must contain the same nonzero number of rows."
+            "True and predicted files must contain the same nonzero number of rows."
         )
 
     selected = predicted.iloc[:, -1]
@@ -82,7 +84,7 @@ def load_values(
         predicted_values = selected.to_numpy(dtype=float)
     except (TypeError, ValueError) as exc:
         raise ValueError(
-            "Selected actual and prediction columns must contain numeric values."
+            "Selected true and prediction columns must contain numeric values."
         ) from exc
     if not np.isfinite(actual_values).all() or not np.isfinite(predicted_values).all():
         raise ValueError(
@@ -141,16 +143,24 @@ def save_figure(
     y_title: Optional[str] = None,
 ) -> None:
     """Apply common styling and write a self-contained HTML document."""
+    if "xaxis2" not in figure.layout:
+        figure.update_layout(width=SINGLE_PLOT_WIDTH, height=SINGLE_PLOT_HEIGHT)
     figure.update_layout(
         template="plotly_white",
         hovermode="closest",
         paper_bgcolor="white",
         plot_bgcolor="white",
         font=dict(family="Arial, Helvetica, sans-serif", size=15, color=COLORS["text"]),
-        title=dict(font=dict(size=20, color=COLORS["text"])),
+        title=dict(
+            x=0.5, xanchor="center", xref="container",
+            font=dict(size=20, color=COLORS["text"]),
+        ),
         colorway=[COLORS["actual"], COLORS["predicted"], COLORS["residual"]],
-        legend=dict(bgcolor="rgba(255,255,255,0.9)", font=dict(size=13)),
-        margin=dict(t=100, b=75, l=85, r=65),
+        legend=dict(
+            bgcolor="rgba(255,255,255,0.9)", font=dict(size=13),
+            orientation="h", x=0.5, xanchor="center", y=-0.25, yanchor="top",
+        ),
+        margin=dict(t=100, b=140, l=85, r=85),
     )
     figure.update_xaxes(
         showline=True,
@@ -177,6 +187,18 @@ def save_figure(
     if y_title:
         figure.update_yaxes(title_text=y_title)
     figure.write_html(str(filename), include_plotlyjs=True, full_html=True)
+    # Plotly gives fixed-width graphs a left-aligned div by default. Center it
+    # within the exported document while allowing fluid-width graphs to fill it.
+    output_path = Path(filename)
+    html = output_path.read_text(encoding="utf-8")
+    html = html.replace(
+        "</head>",
+        "<style>body{margin:0;}"
+        ".plotly-graph-div{margin-left:auto;margin-right:auto;}"
+        "</style></head>",
+        1,
+    )
+    output_path.write_text(html, encoding="utf-8")
 
 
 def create_actual_predicted_plot(data: RegressionData) -> go.Figure:
@@ -188,7 +210,7 @@ def create_actual_predicted_plot(data: RegressionData) -> go.Figure:
                 x=rows,
                 y=data.actual,
                 mode="lines+markers",
-                name="Actual",
+                name="True targets",
                 line=dict(color=COLORS["actual"], width=2),
                 marker=dict(color=COLORS["actual"], size=5, symbol="circle"),
             ),
@@ -196,13 +218,18 @@ def create_actual_predicted_plot(data: RegressionData) -> go.Figure:
                 x=rows,
                 y=data.predicted,
                 mode="lines+markers",
-                name=escape(data.prediction_name),
+                name="Predicted targets",
                 line=dict(color=COLORS["predicted"], width=2, dash="dash"),
                 marker=dict(color=COLORS["predicted"], size=5, symbol="diamond"),
             ),
         ]
     )
-    figure.update_layout(title="Actual and predicted values by row")
+    figure.update_layout(
+        title="True vs predicted targets",
+        legend=dict(title=dict(text="True and Predicted targets")),
+    )
+    figure.update_xaxes(title_text="Number of data points")
+    figure.update_yaxes(title_text="Target values")
     return figure
 
 
@@ -218,7 +245,7 @@ def configure_parity_axes(figure: go.Figure, bounds: List[float]) -> None:
             showlegend=False,
         )
     )
-    figure.update_xaxes(title_text="Actual", range=bounds, constrain="domain")
+    figure.update_xaxes(title_text="True", range=bounds, constrain="domain")
     figure.update_yaxes(
         title_text="Predicted",
         range=bounds,
@@ -229,20 +256,21 @@ def configure_parity_axes(figure: go.Figure, bounds: List[float]) -> None:
 
 
 def annotate_metrics(figure: go.Figure, score: Metrics, data: RegressionData) -> None:
-    """Place prediction scores inside the parity plot."""
+    """Place prediction scores in the reserved space beside the scatter axes."""
     r2 = "NA" if np.isnan(score["R2"]) else f'{score["R2"]:.3f}'
     pearson, spearman = calculate_correlations(data.actual, data.predicted)
     pearson_label = "NA" if np.isnan(pearson) else f"{pearson:.3f}"
     spearman_label = "NA" if np.isnan(spearman) else f"{spearman:.3f}"
     figure.add_annotation(
-        x=0.02,
-        y=0.98,
-        xref="x domain",
-        yref="y domain",
+        x=0.78,
+        y=1.0,
+        xref="paper",
+        yref="paper",
         text=(
             f'R²={r2}<br>MAE={score["MAE"]:.3g}'
-            f'<br>RMSE={score["RMSE"]:.3g}<br>N={score["N"]:d}'
+            f'<br>RMSE={score["RMSE"]:.3g}<br>Bias={score["Bias"]:.3g}'
             f"<br>Pearson r = {pearson_label}<br>Spearman ρ = {spearman_label}"
+            f'<br>N={score["N"]:d}' 
         ),
         showarrow=False,
         xanchor="left",
@@ -251,6 +279,7 @@ def annotate_metrics(figure: go.Figure, score: Metrics, data: RegressionData) ->
         bordercolor=COLORS["grid"],
         borderwidth=1,
         borderpad=7,
+        align="left",
         font=dict(size=14, color=COLORS["text"]),
     )
 
@@ -280,13 +309,17 @@ def create_parity_plot(
     figure = go.Figure(trace)
     configure_parity_axes(figure, data.axis_bounds)
     if not density:
+        figure.update_layout(showlegend=False)
         annotate_metrics(figure, score, data)
     title = (
-        "Actual vs predicted — binned observation density"
+        "True vs predicted — binned observation density"
         if density
-        else "Actual vs predicted"
+        else "True vs predicted"
     )
-    figure.update_layout(title=title, height=600, width=700)
+    figure.update_layout(title=title)
+    if not density:
+        # Reserve a separate column for metrics; keep equal true/predicted scales.
+        figure.update_xaxes(domain=[0, 0.72])
     return figure
 
 
@@ -396,7 +429,7 @@ def create_kde_plot(data: RegressionData) -> go.Figure:
                 line=dict(color="rgba(255,255,255,0.75)", width=0.8),
                 colorbar=dict(title="Density", len=0.7),
                 hovertemplate=(
-                    "Actual: %{x:.4g}<br>Predicted: %{y:.4g}"
+                    "True: %{x:.4g}<br>Predicted: %{y:.4g}"
                     "<br>Density: %{z:.4g}<extra></extra>"
                 ),
                 name="Joint KDE",
@@ -418,7 +451,7 @@ def create_kde_plot(data: RegressionData) -> go.Figure:
         font=dict(size=14, color=COLORS["text"]),
     )
     figure.update_layout(
-        title="Actual vs predicted — KDE density contours", height=600, width=700
+        title="True vs predicted — KDE density contours"
     )
     return figure
 
@@ -477,9 +510,12 @@ def create_residual_distribution_plot(data: RegressionData) -> go.Figure:
         row=1,
         col=2,
     )
-    figure.update_layout(title="Prediction error distributions", barmode="overlay")
+    figure.update_layout(
+        title="Prediction error distributions", barmode="overlay", showlegend=False
+    )
     figure.update_xaxes(title_text=RESIDUAL_LABEL, row=1, col=1)
     figure.update_yaxes(title_text="Probability density", row=1, col=1)
+    figure.update_xaxes(title_text="Predicted values", row=1, col=2)
     figure.update_yaxes(title_text="Absolute error", row=1, col=2)
     return figure
 
@@ -530,12 +566,12 @@ def create_calibration_plot(data: RegressionData) -> go.Figure:
     ]
     figure = go.Figure(
         go.Scatter(
-            x=mean_predicted, y=mean_actual, mode="lines+markers",
+            x=mean_actual, y=mean_predicted, mode="lines+markers",
             name="Binned means", customdata=details,
             line=dict(color=COLORS["actual"], width=2.5),
             marker=dict(color=COLORS["predicted"], size=9, line=dict(color="white", width=1)),
             hovertemplate=(
-                "Mean predicted: %{x:.4g}<br>Mean actual: %{y:.4g}"
+                "Mean true: %{x:.4g}<br>Mean predicted: %{y:.4g}"
                 "<br>N: %{customdata[0]:.0f}"
                 "<br>Prediction range: %{customdata[1]:.4g} to %{customdata[2]:.4g}"
                 "<extra></extra>"
@@ -543,12 +579,12 @@ def create_calibration_plot(data: RegressionData) -> go.Figure:
         )
     )
     configure_parity_axes(figure, data.axis_bounds)
-    figure.update_xaxes(title_text="Mean predicted value")
-    figure.update_yaxes(title_text="Mean actual value")
-    figure.update_layout(title="Binned prediction calibration", height=600, width=700)
+    figure.update_xaxes(title_text="Mean true value")
+    figure.update_yaxes(title_text="Mean predicted value")
+    figure.update_layout(title="Binned prediction calibration")
     figure.add_annotation(
-        x=0, y=1.08, xref="paper", yref="paper", showarrow=False, xanchor="left",
-        text=f"{len(groups)} prediction quantile bins; hover for counts and ranges",
+        x=0.5, y=1.08, xref="paper", yref="paper", showarrow=False, xanchor="center",
+        text=f"{len(groups)} prediction quantile bins",
         font=dict(size=12, color=COLORS["text"]),
     )
     return figure
@@ -575,7 +611,7 @@ def create_error_by_target_plot(data: RegressionData) -> go.Figure:
     figure.add_hline(y=0, line_dash="dash", line_color=COLORS["reference"], line_width=2)
     figure.update_xaxes(title_text="True-value quantile bins (observed ranges)", type="category")
     figure.update_yaxes(title_text=RESIDUAL_LABEL)
-    figure.update_layout(title="Prediction errors by target range", height=600)
+    figure.update_layout(title="Prediction errors by target range")
     return figure
 
 
@@ -593,8 +629,8 @@ def main(
     save_figure(
         create_actual_predicted_plot(data),
         "output_actual_vs_pred.html",
-        "Row (input order)",
-        "Value",
+        "Number of data points",
+        "Target values",
     )
     save_figure(create_parity_plot(data, score), "output_scatter_plot.html")
     save_figure(
@@ -628,7 +664,7 @@ def create_argument_parser() -> argparse.ArgumentParser:
         "--input",
         dest="infile_input",
         required=True,
-        help="Tab-separated actual values (last column).",
+        help="Tab-separated true values (last column).",
     )
     parser.add_argument(
         "-j",
