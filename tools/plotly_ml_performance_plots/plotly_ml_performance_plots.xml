@@ -1,145 +1,150 @@
-<tool id="plotly_ml_performance_plots" name="Plot confusion matrix, precision, recall and ROC and AUC curves" version="0.4" profile="22.05">
-    <description>of tabular data</description>
+<tool id="plotly_ml_performance_plots" name="Plot classification performance" version="@TOOL_VERSION@" profile="25.0">
+    <description>confusion matrices, ROC and precision–recall curves</description>
+    <macros>
+        <token name="@TOOL_VERSION@">0.5.0</token>
+    </macros>
     <requirements>
-	<requirement type="package" version="0.10.0">galaxy-ml</requirement>
+        <requirement type="package" version="0.11.0">galaxy-ml</requirement>
+        <requirement type="package" version="1.9.1">scikit-learn</requirement>
     </requirements>
-    <version_command>echo $version</version_command>
     <command detect_errors="aggressive"><![CDATA[
     python '$__tool_directory__/plot_ml_performance.py'
         -i '$infile_input'
         -j '$infile_output'
-        -k '$infile_trained_model'
-]]>
-    </command>
+        $header
+        #if $infile_trained_model
+            -k '$infile_trained_model'
+        #end if
+        #if $class_names
+            --class-names '$class_names'
+        #end if
+    ]]></command>
     <inputs>
-        <param name="infile_input" type="data" format="tabular" label="Select input data file :" help="Input data is a matrix (tabular) where each column is a feature and the last column contains the (true or original) class labels."/>
-        <param name="infile_output" type="data" format="tabular" label="Select predicted data file :" help="Predicted data is a matrix (tabular) where each column is a feature and the last column contains the predicted class labels."/>
-        <param name="infile_trained_model" type="data" format="h5mlm" label="Select trained model :" help="This file is a final model trained on training data."/>
+        <param name="infile_input" type="data" format="tabular" label="True class labels" help="The last column contains class labels; preceding columns are used as model features when a trained classifier is supplied."/>
+        <param name="infile_output" type="data" format="tabular" label="Predicted class labels" help="The last column contains predicted labels. Rows must match the true-label file in count and order."/>
+        <param name="header" type="boolean" truevalue="" falsevalue="--no-header" checked="true" label="Label files contain a header row"/>
+        <param name="infile_trained_model" type="data" format="h5mlm" optional="true" label="Trained classifier (optional)" help="Generates precision–recall and ROC scores from feature columns in the true-label file."/>
+        <param name="class_names" type="data" format="json" optional="true" label="Class names (optional)" help="A JSON object mapping names to integer labels, for example {&quot;EI&quot;: 0, &quot;IE&quot;: 1, &quot;N&quot;: 2}."/>
     </inputs>
-
     <outputs>
-        <data name="output_confusion" format="png" from_work_dir="output_confusion.png" label="Confusion matrix of tabular data on ${on_string}"/>
-        <data name="output_prf" format="html" from_work_dir="output_prf.html" label="Precision, recall and f-score of tabular data on ${on_string}"/>
-        <data name="output_roc" format="html" from_work_dir="output_roc.html" label="ROC and AUC curves of tabular data on ${on_string}"/>
+        <collection name="plots" type="list" label="Classification performance plots on ${on_string}">
+            <discover_datasets pattern="^output_(?P&lt;designation&gt;.+)\.html$" format="html" directory="."/>
+        </collection>
+        <data name="output_per_class_metrics" format="tabular" from_work_dir="output_per_class_metrics.tabular" label="Per-class metrics on ${on_string}"/>
+        <data name="output_overall_metrics" format="tabular" from_work_dir="output_overall_metrics.tabular" label="Overall metrics on ${on_string}"/>
     </outputs>
-    
     <tests>
-        <test>
-            <param name="infile_input" value="binary_test_label.tabular" ftype="tabular"/>
-            <param name="infile_output" value="binary_prediction_sgd.tabular" ftype="tabular"/>
-            <param name="infile_trained_model" value="model_binary_sgd.h5mlm" ftype="h5mlm"/>
-	    <output name="output_confusion">
+        <test expect_num_outputs="3">
+            <param name="infile_input" value="multi_test_label.tabular"/>
+            <param name="infile_output" value="prediction_multi_lr.tabular"/>
+            <param name="header" value="false"/>
+            <param name="class_names" value="class_names.json" ftype="json"/>
+            <output_collection name="plots" type="list" count="4">
+                <element name="confusion">
+                    <assert_contents>
+                        <has_text text="0 (EI)"/>
+                        <has_text text="1 (IE)"/>
+                        <has_text text="2 (N)"/>
+                    </assert_contents>
+                </element>
+                <element name="metrics_heatmap">
+                    <assert_contents>
+                        <has_text text="0 (EI)"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+            <output name="output_overall_metrics">
                 <assert_contents>
-		    <has_size value="31751" delta="1000" />
-		</assert_contents>
+                    <has_text text="accuracy"/>
+                </assert_contents>
             </output>
-	    <output name="output_prf">
-		<assert_contents>
-		    <has_size value="3486974" delta="10000" />
-		    <has_text text="html" />
-		</assert_contents>
-	    </output>
-        </test>
-        <test>
-            <param name="infile_input" value="binary_test_label.tabular" ftype="tabular"/>
-            <param name="infile_output" value="prediction_binary_linearsvm.tabular" ftype="tabular"/>
-            <param name="infile_trained_model" value="model_binary_linearsvm.h5mlm" ftype="h5mlm"/>
-	    <output name="output_confusion">
-	        <assert_contents>
-		    <has_size value="31983" delta="1000" />
+            <output name="output_per_class_metrics">
+                <assert_contents>
+                    <has_text text="Class_name"/>
+                    <has_text text="EI"/>
+                    <not_has_text text="ROC_AUC"/>
+                    <not_has_text text="Average_precision"/>
                 </assert_contents>
-	    </output>
-            <output name="output_prf">
-		<assert_contents>
-		    <has_size value="3486973" delta="10000" />
-		    <has_text text="html" />
-	        </assert_contents>
-	    </output>
-	    <output name="output_roc">
-		<assert_contents>
-                    <has_size value="3497518" delta="10000" />
-		    <has_text text="html" />
-		</assert_contents>
-	    </output>
+            </output>
         </test>
-        <test>
-            <param name="infile_input" value="binary_test_label.tabular" ftype="tabular"/>
-            <param name="infile_output" value="prediction_binary_rfc.tabular" ftype="tabular"/>
-            <param name="infile_trained_model" value="model_binary_rfc.h5mlm" ftype="h5mlm"/>
-            <output name="output_confusion">
-	        <assert_contents>
-		    <has_size value="34096" delta="1000" />
-                </assert_contents>
-	    </output>
-            <output name="output_prf">
-	        <assert_contents>
-		    <has_size value="3486883" delta="10000" />
-		    <has_text text="html" />
-	        </assert_contents>
-	    </output>
-	    <output name="output_roc">
-		<assert_contents>
-                    <has_size value="3488335" delta="10000" />
-		    <has_text text="html" />
-	        </assert_contents>
-	    </output>
+        <test expect_num_outputs="3">
+            <param name="infile_input" value="multiclass_pr_features.tabular"/>
+            <param name="infile_output" value="multiclass_pr_predictions.tabular"/>
+            <param name="infile_trained_model" value="multiclass_pr_model.h5mlm" ftype="h5mlm"/>
+            <output_collection name="plots" type="list" count="10">
+                <element name="det">
+                    <assert_contents>
+                        <has_text text="Detection error tradeoff"/>
+                    </assert_contents>
+                </element>
+                <element name="gain">
+                    <assert_contents>
+                        <has_text text="Cumulative gain"/>
+                    </assert_contents>
+                </element>
+                <element name="pr_curve">
+                    <assert_contents>
+                        <has_text text="ant (AP = 1.000)"/>
+                        <has_text text="bird (AP = 1.000)"/>
+                        <has_text text="zebra (AP = 1.000)"/>
+                    </assert_contents>
+                </element>
+                <element name="probability_histogram">
+                    <assert_contents>
+                        <has_text text="ant: positive"/>
+                    </assert_contents>
+                </element>
+                <element name="probability_violin">
+                    <assert_contents>
+                        <has_text text="bird: negative"/>
+                    </assert_contents>
+                </element>
+                <element name="roc">
+                    <assert_contents>
+                        <has_text text="AUC = 1.000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+            <output name="output_per_class_metrics" file="classification_per_class_metrics.tabular"/>
+            <output name="output_overall_metrics" file="classification_overall_metrics.tabular"/>
         </test>
-        <test>
-            <param name="infile_input" value="binary_test_label_knn.tabular" ftype="tabular"/>
-            <param name="infile_output" value="prediction_binary_knn.tabular" ftype="tabular"/>
-            <param name="infile_trained_model" value="model_binary_knn.h5mlm" ftype="h5mlm"/>
-            <output name="output_confusion">
-	        <assert_contents>
-		    <has_size value="32398" delta="1000" />
-                </assert_contents>
-	    </output>
-            <output name="output_prf">
-	        <assert_contents>
-		    <has_size value="3486928" delta="10000" />
-		    <has_text text="html" />
-	        </assert_contents>
-	    </output>
-	    <output name="output_roc">
-		<assert_contents>
-                    <has_size value="3487215" delta="10000" />
-		    <has_text text="html" />
-		</assert_contents>
-	    </output>
-        </test>
-        <test>
-            <param name="infile_input" value="multi_test_label.tabular" ftype="tabular"/>
-            <param name="infile_output" value="prediction_multi_lr.tabular" ftype="tabular"/>
-            <param name="infile_trained_model" value="model_multi_lr.h5mlm" ftype="h5mlm"/>
-            <output name="output_confusion">
-	        <assert_contents>
-		    <has_size value="34474" delta="1000" />
-                </assert_contents>
-	    </output>
-            <output name="output_prf">
-		<assert_contents>
-		    <has_size value="3487035" delta="10000" />
-		    <has_text text="html" />
-	        </assert_contents>
-	    </output>
-	    <output name="output_roc">
-	        <assert_contents>
-                    <has_size value="3493184" delta="10000" />
-		    <has_text text="html" />
-		</assert_contents>
-	    </output>
-	</test>
     </tests>
     <help><![CDATA[
 **What it does**
 
+Evaluate paired true and predicted class labels with up to 10 interactive, self-contained Plotly HTML plots in a list collection and two metrics tables. The last column of each label file supplies class labels. Preceding columns in the true-label file supply features when a trained model is selected. Both files must have the same nonzero number of rows in matching order. Header rows are enabled by default; disable the option for headerless label files. Labels are treated as exact strings, sorted consistently across plots, and include classes found only in predictions. Empty labels cause an error. An optional JSON object such as {"EI": 0, "IE": 1, "N": 2} adds names beside matching integer labels in plots and in a Class_name column in the per-class table.
 
-Produce a `heatmap plot (confusion matrix) <https://plot.ly/python/heatmaps/>`_ from tabular files. The input data contains the original/true class labels (last column) and the predicted data contains the predicted class labels (last column). The true and predicted class labels are plotted against each other. The diagonal of this heatmap shows the correctly predicted data. The plot is buried in a html file which
-provides rich interactive features. Image can be saved in various format, such as 'png', 'svg', 'jpeg' and so on.
+**Outputs**
 
+* Confusion matrix: counts with true classes on rows and predicted classes on columns.
+* Normalized confusion matrix: each row divided by its true-class support. Classes with no true observations have zero rows.
+* Per-class precision, recall and F1 bars. Undefined precision or recall is set to zero.
+* ROC curves and precision–recall curves: one versus rest for every class, including both classes for binary classification. ROC AUC and average precision (AP) are included in the per-class metrics table when scores are available. AP is the recall-weighted sum of precision, not trapezoidal PR area.
+* Per-class metrics: support, precision, recall and F1 for each class, plus ROC AUC and average precision when scores are available.
+* Overall metrics: macro, weighted and micro averages of precision, recall and F1, plus accuracy.
 
-    ]]>
-    </help>
-    <citations>
-        <citation type="doi">10.1371/journal.pcbi.1009014</citation>
-    </citations>
+**Additional diagnostics**
+
+* Classification metrics heatmap: per-class precision, recall and F1 on a common zero-to-one scale.
+* Probability histograms and violins: class probability distributions split by whether the true class matches the scored class. Histogram bars show counts in bins of width 0.05. Violins show smoothed distributions with box plots; sparse groups have limited density information.
+* Cumulative gain: fraction of positives captured versus fraction of observations selected by descending class score. The diagonal is random selection. Tied scores enter together; straight lines connect attainable group endpoints.
+* DET: false-negative rate versus false-positive rate on linear probability axes, calculated with sklearn.metrics.det_curve.
+
+All class-based curves use one-versus-rest evaluation for binary and multiclass labels. Curves requiring both positive and negative observations omit unavailable classes with an explanation. Probability distributions can still be shown for a single observed class.
+
+Probability distributions are available for models with predict_proba. Models with decision_function scores can still generate ROC, PR, gain and DET plots.
+
+Comparison, cross-validation, critical-difference and embedding plots require additional inputs and are not generated. These plots describe one set of predictions.
+
+**Optional trained model**
+
+Select a trained Galaxy-ML classifier (h5mlm) to generate scores for the performance diagnostics. The true-label input must contain the model features in their training order, followed by the true-label column. The header setting applies to this file as well. The model is used for scoring only; the predicted-label file still supplies labels for confusion matrices and classification metrics.
+
+The tool uses predict_proba when available, otherwise decision_function. Binary decision margins are mapped to both classes with opposite signs. Multiclass scores are aligned by the model's classes, with one-versus-rest curves for each evaluated class. One-versus-one decision scores and models without a scoring method cause an error. All evaluated labels must occur in the model's classes.
+
+Without a trained model, the collection contains only the two confusion matrices, the per-class bar plot and the metrics heatmap. The per-class table omits ROC AUC and average precision in this case. With a trained model, classes without both positive and negative true observations receive NA for those metrics and an explanatory annotation in the curves. Label-based plots and metrics always use all supplied observations.
+
+Use held-out predictions to assess generalisation. Toolbar controls support zoom, hover and SVG image export.
+    ]]></help>
+    <citations><citation type="doi">10.1371/journal.pcbi.1009014</citation></citations>
 </tool>
