@@ -1,7 +1,7 @@
 <tool id="3dtrees_trajectory" name="3Dtrees: Trajectory and Occlusion" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="24.2">
     <description>estimate a lidar sensor path and map occlusion</description>
     <macros>
-        <token name="@TOOL_VERSION@">1.0.0</token>
+        <token name="@TOOL_VERSION@">1.0.1</token>
         <token name="@VERSION_SUFFIX@">0</token>
     </macros>
     <requirements>
@@ -9,44 +9,301 @@
     </requirements>
     <version_command>python /src/run.py --version</version_command>
     <command detect_errors="exit_code"><![CDATA[
-        #if $delivered_trajectory
-            #for $i, $path in enumerate($delivered_trajectory, 1)
-                ln -s '$path' 'path_${i}.csv' &&
+        #import re
+        #if $path.source == "delivered"
+            #for $i, $file in enumerate($path.delivered_trajectory, 1)
+                ln -s '$file' 'path_${i}.csv' &&
             #end for
         #end if
         python /src/run.py
         #for $cloud in $point_cloud
             '$cloud'
         #end for
-        -o trajectory.csv
+        #if $path.source == "tls"
+            --scan-positions '$path.scan_positions'
+            --scan-ids
+            #for $cloud in $point_cloud
+                '$re.sub(r"[^A-Za-z0-9_.-]", "_", str($cloud.element_identifier))'
+            #end for
+            #if $path.scan_id.mode == "slice"
+                --scan-id-slice $path.scan_id.start $path.scan_id.end
+            #end if
+        #else
+            -o trajectory.csv
+            --interval $estimation.interval
+            $estimation.full
+        #end if
         --occlusion-copc occlusion.copc.laz
         --occlusion-cog occlusion.tif
-        #if $dtm
-            --dtm '$dtm'
-        #end if
-        #if $delivered_trajectory
+        #if $path.source == "delivered"
             --trajectory
-            #for $i, $path in enumerate($delivered_trajectory, 1)
+            #for $i, $file in enumerate($path.delivered_trajectory, 1)
                 'path_${i}.csv'
             #end for
         #end if
+        #if $ground.source == "dtm"
+            --dtm '$ground.dtm'
+        #end if
+        #if $top.source == "dsm"
+            --dsm '$top.dsm'
+        #end if
         --voxel $voxel
-        --interval $interval
-        $full
+        --occlusion-collinear-sensor $occlusion.collinear_sensor
+        $occlusion.skip_empty
+        $occlusion.cleanup_incomplete
+        #if $occlusion.column_band.mode == "on"
+            --occlusion-lower-threshold $occlusion.column_band.lower_threshold
+        #end if
+        #if $occlusion.extent.mode == "custom"
+            --occlusion-extent $occlusion.extent.min_x $occlusion.extent.min_y $occlusion.extent.min_z $occlusion.extent.max_x $occlusion.extent.max_y $occlusion.extent.max_z
+        #end if
+        --occlusion-single-return $occlusion.single_return
+        $occlusion.check_returns_all_files
+        #if $occpy.grids
+            --occlusion-grids grids.npz
+        #end if
+        #if $occpy.normalized.mode == "on"
+            --occlusion-normalized-grids normalized.npz
+            --occlusion-normalize-ground $occpy.normalized.normalize_ground
+            --occlusion-normalize-top $occpy.normalized.normalize_top
+            #if $occpy.normalized.transect.mode == "on"
+                --occlusion-transect-png transect.png
+                --occlusion-transect-axis $occpy.normalized.transect.axis
+                #if $occpy.normalized.transect.range.mode == "custom"
+                    --occlusion-transect-range $occpy.normalized.transect.range.start $occpy.normalized.transect.range.end
+                #end if
+                --occlusion-transect-mode $occpy.normalized.transect.transect_mode
+                --occlusion-transect-vert-buffer $occpy.normalized.transect.vert_buffer
+                --occlusion-transect-nhit-range $occpy.normalized.transect.nhit_min $occpy.normalized.transect.nhit_max
+            #end if
+            #if $occpy.normalized.profile.mode == "on"
+                --occlusion-profile-png profile.png
+                --occlusion-profile-low-threshold $occpy.normalized.profile.low_threshold
+                --occlusion-profile-vert-buffer $occpy.normalized.profile.vert_buffer
+                --occlusion-profile-max-percentage $occpy.normalized.profile.max_percentage
+            #end if
+        #end if
+        #if $occpy.hit_surfaces.mode == "on"
+            --occlusion-dtm-out hit_dtm.tif
+            --occlusion-dsm-out hit_dsm.tif
+            --occlusion-terrain-png terrain.png
+        #end if
+        #if $occpy.hit_surfaces.mode == "on" or $occpy.normalized.mode == "on"
+            #if str($occpy.dtm_sigma) not in ("", "None")
+                --occlusion-dtm-sigma $occpy.dtm_sigma
+            #end if
+            #if str($occpy.dsm_sigma) not in ("", "None")
+                --occlusion-dsm-sigma $occpy.dsm_sigma
+            #end if
+        #end if
+        #if $occpy.ply
+            --occlusion-ply voxels_ply.zip
+        #end if
+        --occlusion-export-max-gib $occpy.max_gib
         --threads "\${GALAXY_SLOTS:-10}"
     ]]></command>
     <inputs>
         <param name="point_cloud" type="data" format="las,laz" multiple="true" label="Standardized LAS/LAZ point cloud" help="Select one dataset or a list from the same acquisition in collection order."/>
-        <param argument="--dtm" type="data" format="tiff" optional="true" label="Digital terrain model" help="Select a GeoTIFF in the point cloud's CRS. Without it, ground height is estimated from the lowest returns."/>
-        <param name="delivered_trajectory" argument="--trajectory" type="data" format="csv,tabular" multiple="true" optional="true" label="Delivered trajectories" help="One or more comma-separated 3Dtrees trajectories with time,x,y,z. Occlusion uses these positions when supplied."/>
-        <param argument="--voxel" type="float" value="0.5" min="0.25" max="2" label="Voxel size (m)" help="Occlusion voxel edge and COG height-band step. Smaller voxels need much more memory and time (0.25 m is about 8 times the grid of 0.5 m)."/>
-        <param argument="--interval" type="float" value="0.5" min="0.1" max="5" label="Path sampling interval (s)" help="Seconds between estimated path positions."/>
-        <param argument="--full" type="boolean" truevalue="--full" falsevalue="--sample" checked="true" label="Use all pulses" help="Fit the path from every pulse (default), streamed with bounded memory. Uncheck to fit from a sample of about 40 million pulses."/>
+        <conditional name="path">
+            <param name="source" type="select" label="Sensor path for occlusion">
+                <option value="estimated" selected="true">Estimate it from the point cloud</option>
+                <option value="delivered">Delivered trajectories</option>
+                <option value="tls">TLS scan positions</option>
+            </param>
+            <when value="estimated"/>
+            <when value="tls">
+                <param argument="--scan-positions" type="data" format="csv,tabular,txt" label="Scan positions" help="OccPy's sensor-position file (#Name,X,Y,Z,...) or a 3Dtrees station CSV (name,x,y,z). Each point cloud is one scan; its pulses start at its scan position (OccPy TLS mode)."/>
+                <conditional name="scan_id">
+                    <param name="mode" type="select" label="Scan id of each point cloud">
+                        <option value="name" selected="true">Dataset name without .las/.laz</option>
+                        <option value="slice">Characters of the dataset name (OccPy str_idxs_ScanPosID)</option>
+                    </param>
+                    <when value="name"/>
+                    <when value="slice">
+                        <param name="start" type="integer" value="0" min="0" max="255" label="First character (0-based)"/>
+                        <param name="end" type="integer" value="10" min="1" max="256" label="End character (exclusive)"/>
+                    </when>
+                </conditional>
+            </when>
+            <when value="delivered">
+                <param name="delivered_trajectory" argument="--trajectory" type="data" format="csv,tabular" multiple="true" label="Delivered trajectories" help="One or more comma-separated 3Dtrees trajectories with time,x,y,z."/>
+            </when>
+        </conditional>
+        <conditional name="ground">
+            <param name="source" type="select" label="Ground">
+                <option value="lowest_hit" selected="true">Lowest returns per column</option>
+                <option value="dtm">Digital terrain model</option>
+            </param>
+            <when value="lowest_hit"/>
+            <when value="dtm">
+                <param argument="--dtm" type="data" format="tiff" label="Digital terrain model" help="GeoTIFF in the point cloud's CRS, e.g. the 3Dtrees Raster DTM. Gaps use the lowest returns."/>
+            </when>
+        </conditional>
+        <conditional name="top">
+            <param name="source" type="select" label="Canopy top">
+                <option value="highest_hit" selected="true">Highest returns per column</option>
+                <option value="dsm">Digital surface model</option>
+            </param>
+            <when value="highest_hit"/>
+            <when value="dsm">
+                <param argument="--dsm" type="data" format="tiff" label="Digital surface model" help="GeoTIFF in the point cloud's CRS. Each column runs up to, not including, the voxel at the DSM height (OccPy)."/>
+            </when>
+        </conditional>
+        <param argument="--voxel" type="float" value="0.5" min="0.1" max="2" label="Voxel size (m)" help="Occlusion voxel edge and COG height-band step. OccPy's ULS workflow uses 0.1 m; smaller voxels need more time, memory and scratch."/>
+        <section name="occlusion" title="Occlusion options" expanded="false">
+            <param name="collinear_sensor" argument="--occlusion-collinear-sensor" type="select" label="Sensor on the pulse line" help="OccPy's move_senspos_to_collinearity: move each multi-return pulse's sensor position onto the line through its first and last return. Auto applies it to a delivered path that misses the pulse lines by more than 0.1 m (e.g. a GNSS/IMU path without the scanner lever arm).">
+                <option value="auto" selected="true">Auto</option>
+                <option value="on">On</option>
+                <option value="off">Off</option>
+            </param>
+            <param name="skip_empty" argument="--occlusion-skip-empty" type="boolean" truevalue="--occlusion-skip-empty" falsevalue="" checked="false" label="Leave empty voxels out of the COPC" help="About 2.5 times smaller at 0.5 m and much smaller at 0.1 m."/>
+            <param name="cleanup_incomplete" argument="--occlusion-cleanup-incomplete-pulses" type="boolean" truevalue="--occlusion-cleanup-incomplete-pulses" falsevalue="" checked="false" label="Trace incomplete pulses" help="OccPy's cleanup_incomplete_pulses: renumber the returns of pulses with missing returns and trace them. By default they are left out."/>
+            <conditional name="column_band">
+                <param name="mode" type="select" label="Column occlusion band (OccPy OcclFrac2D)">
+                    <option value="off" selected="true">No</option>
+                    <option value="on">Add the band</option>
+                </param>
+                <when value="off"/>
+                <when value="on">
+                    <param name="lower_threshold" argument="--occlusion-lower-threshold" type="float" value="1" min="0" max="100" label="Lower threshold above ground (m)" help="OccPy's lower_threshold: occluded voxels over all voxels from ground plus this height up to the canopy top. With a DTM it follows OccPy exactly."/>
+                </when>
+            </conditional>
+            <conditional name="extent">
+                <param name="mode" type="select" label="Grid extent">
+                    <option value="cloud" selected="true">Point cloud bounding box</option>
+                    <option value="custom">Custom (OccPy plot_dim)</option>
+                </param>
+                <when value="cloud"/>
+                <when value="custom">
+                    <param name="min_x" type="float" value="0" min="-100000000" max="100000000" label="Minimum X"/>
+                    <param name="min_y" type="float" value="0" min="-100000000" max="100000000" label="Minimum Y"/>
+                    <param name="min_z" type="float" value="0" min="-100000" max="100000" label="Minimum Z"/>
+                    <param name="max_x" type="float" value="1" min="-100000000" max="100000000" label="Maximum X"/>
+                    <param name="max_y" type="float" value="1" min="-100000000" max="100000000" label="Maximum Y"/>
+                    <param name="max_z" type="float" value="1" min="-100000" max="100000" label="Maximum Z" help="In the point cloud's CRS. The maxima are extended to whole voxels."/>
+                </when>
+            </conditional>
+            <param name="single_return" argument="--occlusion-single-return" type="select" label="Single-return mode (OccPy single_return)" help="Auto groups each echo by its own return fields. On traces every echo as its own pulse and refuses multi-return data; off keeps pulse grouping and refuses data whose return fields are all 0. No voxel changes; the checks are OccPy's.">
+                <option value="auto" selected="true">Auto</option>
+                <option value="on">On</option>
+                <option value="off">Off</option>
+            </param>
+            <param name="check_returns_all_files" argument="--occlusion-check-returns-all-files" type="boolean" truevalue="--occlusion-check-returns-all-files" falsevalue="" checked="false" label="Check the return mode of every file" help="OccPy's check_returns_all_files: probe every dataset instead of the first and refuse datasets that disagree."/>
+        </section>
+        <section name="occpy" title="OccPy outputs" expanded="false">
+            <param name="grids" argument="--occlusion-grids" type="boolean" truevalue="true" falsevalue="false" checked="false" label="Voxel grids (NPZ)" help="OccPy's Nhit, Nmiss, Nocc (int32) and Classification (uint8) for every voxel of the grid, indexed [x, y, z] from the grid minimum, with plot_dim and vox_dim. 13 bytes per voxel uncompressed."/>
+            <conditional name="hit_surfaces">
+                <param name="mode" type="select" label="Terrain and surface from the hits (OccPy nhit_to_dtm, nhit_to_dsm)">
+                    <option value="off" selected="true">No</option>
+                    <option value="on">Write them</option>
+                </param>
+                <when value="off"/>
+                <when value="on"/>
+            </conditional>
+            <conditional name="normalized">
+                <param name="mode" type="select" label="Height-normalised grids (OccPy normalize_occlusion_grids)">
+                    <option value="off" selected="true">No</option>
+                    <option value="on">Write them</option>
+                </param>
+                <when value="off"/>
+                <when value="on">
+                    <param name="normalize_ground" argument="--occlusion-normalize-ground" type="select" label="Ground of the normalised grids">
+                        <option value="auto" selected="true">The DTM if given, else the lowest hits</option>
+                        <option value="dtm">The DTM (requires Ground: Digital terrain model)</option>
+                        <option value="hits">The lowest hits (OccPy nhit_to_dtm)</option>
+                    </param>
+                    <param name="normalize_top" argument="--occlusion-normalize-top" type="select" label="Top of the normalised columns">
+                        <option value="auto" selected="true">The DSM if given, else the last hit</option>
+                        <option value="dsm">The DSM (requires Canopy top: Digital surface model)</option>
+                        <option value="hits">The highest hits (OccPy nhit_to_dsm)</option>
+                        <option value="last_hit">The last hit per column (OccPy without DSM)</option>
+                    </param>
+                    <conditional name="transect">
+                        <param name="mode" type="select" label="Transect figure (OccPy plot_transect)">
+                            <option value="off" selected="true">No</option>
+                            <option value="on">Draw it</option>
+                        </param>
+                        <when value="off"/>
+                        <when value="on">
+                            <param name="axis" argument="--occlusion-transect-axis" type="select" label="Plane">
+                                <option value="0" selected="true">YZ (projected along X)</option>
+                                <option value="1">XZ (projected along Y)</option>
+                                <option value="2">XY (projected along Z)</option>
+                            </param>
+                            <conditional name="range">
+                                <param name="mode" type="select" label="Voxels along the projected axis">
+                                    <option value="all" selected="true">All</option>
+                                    <option value="custom">From START to END</option>
+                                </param>
+                                <when value="all"/>
+                                <when value="custom">
+                                    <param name="start" type="integer" value="0" min="0" label="Start voxel index"/>
+                                    <param name="end" type="integer" value="100" min="1" label="End voxel index (exclusive)"/>
+                                </when>
+                            </conditional>
+                            <param name="transect_mode" argument="--occlusion-transect-mode" type="select" label="Mode">
+                                <option value="binary" selected="true">Binary: share of occluded voxels, fixed scales</option>
+                                <option value="fraction">Fraction: mean voxel occluded fraction above 0.8 (XZ), stretched scales</option>
+                            </param>
+                            <param name="vert_buffer" argument="--occlusion-transect-vert-buffer" type="float" value="0" min="0" max="100" label="Padding above the canopy (m)"/>
+                            <param name="nhit_min" type="float" value="1" min="0" label="Hit-count scale minimum (binary mode)"/>
+                            <param name="nhit_max" type="float" value="100000" min="1" label="Hit-count scale maximum (binary mode)"/>
+                        </when>
+                    </conditional>
+                    <conditional name="profile">
+                        <param name="mode" type="select" label="Vertical profile figure (OccPy plot_profile)">
+                            <option value="off" selected="true">No</option>
+                            <option value="on">Draw it</option>
+                        </param>
+                        <when value="off"/>
+                        <when value="on">
+                            <param name="low_threshold" argument="--occlusion-profile-low-threshold" type="float" value="0" min="0" max="100" label="Leave out the lowest metres (low_thresh)"/>
+                            <param name="vert_buffer" argument="--occlusion-profile-vert-buffer" type="float" value="0" min="0" max="100" label="Padding above the highest layer (m)"/>
+                            <param name="max_percentage" argument="--occlusion-profile-max-percentage" type="float" value="100" min="1" max="100" label="X-axis maximum (%)"/>
+                        </when>
+                    </conditional>
+                </when>
+            </conditional>
+            <param name="dtm_sigma" argument="--occlusion-dtm-sigma" type="float" optional="true" min="0" max="100" label="Smoothing of the hit terrain (voxels)" help="OccPy's smoothing_sigma for nhit_to_dtm: nodata-aware Gaussian smoothing. Empty for none."/>
+            <param name="dsm_sigma" argument="--occlusion-dsm-sigma" type="float" optional="true" min="0" max="100" label="Smoothing of the hit surface (voxels)" help="OccPy's smoothing_sigma for nhit_to_dsm. Empty for none."/>
+            <param name="ply" argument="--occlusion-ply" type="boolean" truevalue="true" falsevalue="false" checked="false" label="PLY voxel meshes (ZIP)" help="OccPy's output_voxels: binary PLY meshes of Nhit, Nmiss, Nocc, Classification and Occl, and of the normalised grids when requested. About 412 bytes per voxel; the Classification mesh holds every voxel, so this suits small plots only."/>
+            <param name="max_gib" argument="--occlusion-export-max-gib" type="float" value="8" min="0.01" max="200" label="Size limit for these outputs (GiB, uncompressed)" help="Larger requests are refused before tracing. A 0.1 m grid of a large flight can need hundreds of GB; restrict the grid extent instead."/>
+        </section>
+        <section name="estimation" title="Path estimation options (ULS and MLS)" expanded="false">
+            <param argument="--interval" type="float" value="0.5" min="0.1" max="5" label="Path sampling interval (s)" help="Seconds between estimated path positions."/>
+            <param argument="--full" type="boolean" truevalue="--full" falsevalue="--sample" checked="true" label="Use all pulses" help="Fit the path from every pulse, streamed with bounded memory. Uncheck to fit from a sample of about 40 million pulses."/>
+        </section>
     </inputs>
     <outputs>
-        <data name="trajectory_csv" format="csv" from_work_dir="trajectory.csv" label="${tool.name} on ${on_string}: Trajectory CSV"/>
+        <data name="trajectory_csv" format="csv" from_work_dir="trajectory.csv" label="${tool.name} on ${on_string}: Trajectory CSV">
+            <filter>path['source'] != 'tls'</filter>
+        </data>
         <data name="occlusion_copc" format="laz" from_work_dir="occlusion.copc.laz" label="${tool.name} on ${on_string}: Occlusion COPC"/>
         <data name="occlusion_cog" format="tiff" from_work_dir="occlusion.tif" label="${tool.name} on ${on_string}: Occlusion COG"/>
+        <data name="occpy_grids" format="npz" from_work_dir="grids.npz" label="${tool.name} on ${on_string}: OccPy voxel grids">
+            <filter>occpy['grids']</filter>
+        </data>
+        <data name="occpy_normalized" format="npz" from_work_dir="normalized.npz" label="${tool.name} on ${on_string}: OccPy normalised grids">
+            <filter>occpy['normalized']['mode'] == 'on'</filter>
+        </data>
+        <data name="hit_dtm" format="tiff" from_work_dir="hit_dtm.tif" label="${tool.name} on ${on_string}: Terrain from hits">
+            <filter>occpy['hit_surfaces']['mode'] == 'on'</filter>
+        </data>
+        <data name="hit_dsm" format="tiff" from_work_dir="hit_dsm.tif" label="${tool.name} on ${on_string}: Surface from hits">
+            <filter>occpy['hit_surfaces']['mode'] == 'on'</filter>
+        </data>
+        <data name="terrain_png" format="png" from_work_dir="terrain.png" label="${tool.name} on ${on_string}: Terrain figure">
+            <filter>occpy['hit_surfaces']['mode'] == 'on'</filter>
+        </data>
+        <data name="transect_png" format="png" from_work_dir="transect.png" label="${tool.name} on ${on_string}: Transect figure">
+            <filter>occpy['normalized']['mode'] == 'on' and occpy['normalized']['transect']['mode'] == 'on'</filter>
+        </data>
+        <data name="profile_png" format="png" from_work_dir="profile.png" label="${tool.name} on ${on_string}: Profile figure">
+            <filter>occpy['normalized']['mode'] == 'on' and occpy['normalized']['profile']['mode'] == 'on'</filter>
+        </data>
+        <data name="voxels_ply" format="zip" from_work_dir="voxels_ply.zip" label="${tool.name} on ${on_string}: OccPy PLY voxel meshes">
+            <filter>occpy['ply']</filter>
+        </data>
     </outputs>
     <tests>
         <test expect_num_outputs="3">
@@ -66,7 +323,7 @@
             </output>
             <output name="occlusion_copc" ftype="laz">
                 <assert_contents>
-                    <has_size value="42449" delta="4000"/>
+                    <has_size value="88330" delta="9000"/>
                 </assert_contents>
             </output>
             <output name="occlusion_cog" ftype="tiff">
@@ -77,8 +334,14 @@
         </test>
         <test expect_num_outputs="3">
             <param name="point_cloud" value="mikro_part1.laz,mikro_part2.laz" ftype="laz"/>
-            <param name="dtm" value="mikro_dtm.tif" ftype="tiff"/>
-            <param name="delivered_trajectory" value="mikro_delivered.csv" ftype="csv"/>
+            <conditional name="path">
+                <param name="source" value="delivered"/>
+                <param name="delivered_trajectory" value="mikro_delivered.csv" ftype="csv"/>
+            </conditional>
+            <conditional name="ground">
+                <param name="source" value="dtm"/>
+                <param name="dtm" value="mikro_dtm.tif" ftype="tiff"/>
+            </conditional>
             <output name="trajectory_csv" ftype="csv">
                 <assert_contents>
                     <has_line line="# crs: EPSG:32632"/>
@@ -91,7 +354,7 @@
             </output>
             <output name="occlusion_copc" ftype="laz">
                 <assert_contents>
-                    <has_size value="57256" delta="5000"/>
+                    <has_size value="118261" delta="12000"/>
                 </assert_contents>
             </output>
             <output name="occlusion_cog" ftype="tiff">
@@ -103,8 +366,10 @@
         <test expect_num_outputs="3">
             <param name="point_cloud" value="mikro.laz" ftype="laz"/>
             <param name="voxel" value="1.0"/>
-            <param name="interval" value="1.0"/>
-            <param name="full" value="false"/>
+            <section name="estimation">
+                <param name="interval" value="1.0"/>
+                <param name="full" value="false"/>
+            </section>
             <output name="trajectory_csv" ftype="csv">
                 <assert_contents>
                     <has_line line="439113281.522253,416920.6645,5347367.9305,534.7074,,,,"/>
@@ -114,12 +379,141 @@
             </output>
             <output name="occlusion_copc" ftype="laz">
                 <assert_contents>
-                    <has_size value="17854" delta="2000"/>
+                    <has_size value="28257" delta="3000"/>
                 </assert_contents>
             </output>
             <output name="occlusion_cog" ftype="tiff">
                 <assert_contents>
                     <has_size value="44269" delta="4500"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="3">
+            <param name="point_cloud" value="mikro.laz" ftype="laz"/>
+            <param name="voxel" value="0.1"/>
+            <section name="occlusion">
+                <param name="collinear_sensor" value="on"/>
+                <param name="skip_empty" value="true"/>
+                <param name="cleanup_incomplete" value="true"/>
+                <conditional name="column_band">
+                    <param name="mode" value="on"/>
+                    <param name="lower_threshold" value="1"/>
+                </conditional>
+            </section>
+            <output name="trajectory_csv" ftype="csv">
+                <assert_contents>
+                    <has_line line="# method: scan_angle"/>
+                    <has_n_lines n="31"/>
+                </assert_contents>
+            </output>
+            <output name="occlusion_copc" ftype="laz">
+                <assert_contents>
+                    <has_size value="1366205" delta="137000"/>
+                </assert_contents>
+            </output>
+            <output name="occlusion_cog" ftype="tiff">
+                <assert_contents>
+                    <has_size value="765390" delta="77000"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="2">
+            <param name="point_cloud" value="mikro.laz" ftype="laz"/>
+            <conditional name="path">
+                <param name="source" value="tls"/>
+                <param name="scan_positions" value="mikro_scan_positions.csv" ftype="csv"/>
+            </conditional>
+            <param name="voxel" value="1.0"/>
+            <output name="occlusion_copc" ftype="laz">
+                <assert_contents>
+                    <has_size value="18754" delta="2000"/>
+                </assert_contents>
+            </output>
+            <output name="occlusion_cog" ftype="tiff">
+                <assert_contents>
+                    <has_size value="46053" delta="4600"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="11">
+            <param name="point_cloud" value="mikro.laz" ftype="laz"/>
+            <param name="voxel" value="1.0"/>
+            <section name="occpy">
+                <param name="grids" value="true"/>
+                <conditional name="hit_surfaces">
+                    <param name="mode" value="on"/>
+                </conditional>
+                <conditional name="normalized">
+                    <param name="mode" value="on"/>
+                    <param name="normalize_top" value="hits"/>
+                    <conditional name="transect">
+                        <param name="mode" value="on"/>
+                        <param name="axis" value="1"/>
+                    </conditional>
+                    <conditional name="profile">
+                        <param name="mode" value="on"/>
+                    </conditional>
+                </conditional>
+                <param name="dtm_sigma" value="1.5"/>
+                <param name="ply" value="true"/>
+            </section>
+            <output name="trajectory_csv" ftype="csv">
+                <assert_contents>
+                    <has_n_lines n="31"/>
+                </assert_contents>
+            </output>
+            <output name="occlusion_copc" ftype="laz">
+                <assert_contents>
+                    <has_size min="1000"/>
+                </assert_contents>
+            </output>
+            <output name="occlusion_cog" ftype="tiff">
+                <assert_contents>
+                    <has_size min="1000"/>
+                </assert_contents>
+            </output>
+            <output name="occpy_grids" ftype="npz">
+                <assert_contents>
+                    <has_archive_member path="Nhit.npy"/>
+                    <has_archive_member path="Classification.npy"/>
+                    <has_archive_member path="plot_dim.npy"/>
+                </assert_contents>
+            </output>
+            <output name="occpy_normalized" ftype="npz">
+                <assert_contents>
+                    <has_archive_member path="Classification_norm.npy"/>
+                    <has_archive_member path="OcclFrac2D.npy"/>
+                </assert_contents>
+            </output>
+            <output name="hit_dtm" ftype="tiff">
+                <assert_contents>
+                    <has_size min="500"/>
+                </assert_contents>
+            </output>
+            <output name="hit_dsm" ftype="tiff">
+                <assert_contents>
+                    <has_size min="500"/>
+                </assert_contents>
+            </output>
+            <output name="terrain_png" ftype="png">
+                <assert_contents>
+                    <has_size min="5000"/>
+                </assert_contents>
+            </output>
+            <output name="transect_png" ftype="png">
+                <assert_contents>
+                    <has_size min="5000"/>
+                </assert_contents>
+            </output>
+            <output name="profile_png" ftype="png">
+                <assert_contents>
+                    <has_size min="5000"/>
+                </assert_contents>
+            </output>
+            <output name="voxels_ply" ftype="zip">
+                <assert_contents>
+                    <has_archive_member path="Classification.ply"/>
+                    <has_archive_member path="Nhit_norm.ply"/>
                 </assert_contents>
             </output>
         </test>
@@ -138,13 +532,30 @@ A delivered path may be in any EPSG CRS and is converted to the point cloud's CR
 "local" in its header or in the outputs means the point cloud's own coordinates.
 One or more delivered paths may be given; each part of the cloud uses the path
 that covers its time and fits best.
-Both occlusion outputs use 0.5 m voxels by default.
+Both occlusion outputs use 0.5 m voxels by default (OccPy's ULS workflow uses 0.1 m).
+The occlusion follows OccPy (Kükenbrink et al. 2017): its sensor-on-pulse-line option,
+grid extent (plot_dim), DSM top, lower threshold (column band) and incomplete-pulse
+cleanup are available under the occlusion options, and TLS scans with OccPy's scan positions
+(one dataset per scan, named like its scan id) under the sensor path.
 
 **Outputs**
 
 - **Trajectory CSV** with estimated positions, their GPS times and quality metadata.
 - **Occlusion COPC** with voxel classes, traversal counts and height above ground.
 - **Occlusion COG** with the occluded fraction by height band and an unobserved-column band.
+
+**OccPy outputs** (optional, under "OccPy outputs"; ported from OccPy by Daniel Kükenbrink, MIT)
+
+- **Voxel grids** (NPZ): Nhit, Nmiss, Nocc and Classification for the whole grid, as OccPy saves them.
+- **Terrain and surface from the hits**: OccPy's nhit_to_dtm and nhit_to_dsm GeoTIFFs with optional
+  smoothing, and a figure of DTM, DSM and CHM.
+- **Height-normalised grids** (NPZ): Nhit_norm, Nmiss_norm, Nocc_norm, Classification_norm, chm and
+  OcclFrac2D from the DTM or the hits, up to the DSM, the hit surface or the last hit; with OccPy's
+  transect and vertical profile figures.
+- **PLY voxel meshes** (ZIP), for small plots.
+
+These keep the counts for every voxel of the grid. Requests above the size limit are refused before
+tracing. RIEGL RXP/RDBX input and OccPy's interactive viewers are not available.
 
 With a delivered path, the tool uses it for occlusion and still tries to
 estimate the trajectory outputs. Those outputs can be empty if fitting fails.
