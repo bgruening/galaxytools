@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import json
 from html import escape
 from pathlib import Path
 
@@ -35,6 +36,19 @@ def read_labels(path, header):
             "Class labels must be nonempty; missing labels are not supported."
         )
     return labels
+
+
+def read_class_names(path):
+    with open(path, encoding="utf-8") as handle:
+        mapping = json.load(handle)
+    if not isinstance(mapping, dict) or any(
+        not name.strip() or type(code) is not int for name, code in mapping.items()
+    ):
+        raise ValueError("Class names must be a JSON object mapping names to integers.")
+    names = {str(code): name for name, code in mapping.items()}
+    if len(names) != len(mapping):
+        raise ValueError("Class names must map to distinct integers.")
+    return names
 
 
 def read_scores(path, classes, n_rows):
@@ -126,8 +140,8 @@ def save_plot(figure, title, filename, x_title, y_title):
     )
     html = html.replace(
         "</head>",
-        "<style>body { margin: 0; } "
-        ".plotly-graph-div { margin-left: auto; margin-right: auto; }</style></head>",
+        "<style>body { display: flex; min-height: 100vh; margin: 0; } "
+        "body > div { flex: none; margin: auto; }</style></head>",
         1,
     )
     Path(filename).write_text(html, encoding="utf-8")
@@ -155,9 +169,8 @@ def ranked_counts(target, score):
 
 
 def diagnostic_plots(
-    actual, predicted, classes, values, is_probability, precision, recall, f1
+    actual, classes, labels, values, is_probability, precision, recall, f1
 ):
-    labels = [escape(label) for label in classes]
     heatmap = go.Figure(
         go.Heatmap(
             z=np.column_stack((precision, recall, f1)).tolist(),
@@ -177,6 +190,9 @@ def diagnostic_plots(
         "Metric",
         "Class",
     )
+    if values is None:
+        return
+
     specs = {
         "probability_histogram": (
             "Prediction probability distributions",
@@ -205,67 +221,63 @@ def diagnostic_plots(
     }
     figures = {name: go.Figure() for name in specs}
     unavailable = []
-    if values is not None:
-        for index, label in enumerate(classes):
-            target = (actual == label).astype(int)
-            score = values[:, index]
-            name = labels[index]
-            if is_probability:
-                for status, mask in (
-                    ("positive", target == 1),
-                    ("negative", target == 0),
-                ):
-                    if mask.any():
-                        figures["probability_histogram"].add_histogram(
-                            x=score[mask].tolist(),
-                            name=f"{name}: {status}",
-                            opacity=0.55,
-                            xbins=dict(start=0, end=1, size=0.05),
-                        )
-                        figures["probability_violin"].add_violin(
-                            y=score[mask].tolist(),
-                            name=f"{name}: {status}",
-                            box_visible=True,
-                            meanline_visible=True,
-                            points=False,
-                            spanmode="hard",
-                        )
-            if target.min() == target.max():
-                unavailable.append(name)
-                continue
-            _, count, tp = ranked_counts(target, score)
-            r = tp / target.sum()
-            fraction = count / len(target)
-            figures["gain"].add_scatter(
-                x=np.r_[0, fraction].tolist(),
-                y=np.r_[0, r].tolist(),
-                mode="lines+markers",
-                name=name,
-            )
-            fpr, fnr, _ = det_curve(target, score)
-            figures["det"].add_scatter(
-                x=fpr.tolist(), y=fnr.tolist(), mode="lines+markers", name=name
-            )
+    for index, label in enumerate(classes):
+        target = (actual == label).astype(int)
+        score = values[:, index]
+        name = labels[index]
+        if is_probability:
+            for status, mask in (
+                ("positive", target == 1),
+                ("negative", target == 0),
+            ):
+                if mask.any():
+                    figures["probability_histogram"].add_histogram(
+                        x=score[mask].tolist(),
+                        name=f"{name}: {status}",
+                        opacity=0.55,
+                        xbins=dict(start=0, end=1, size=0.05),
+                    )
+                    figures["probability_violin"].add_violin(
+                        y=score[mask].tolist(),
+                        name=f"{name}: {status}",
+                        box_visible=True,
+                        meanline_visible=True,
+                        points=False,
+                        spanmode="hard",
+                    )
+        if target.min() == target.max():
+            unavailable.append(name)
+            continue
+        _, count, tp = ranked_counts(target, score)
+        r = tp / target.sum()
+        fraction = count / len(target)
         figures["gain"].add_scatter(
-            x=[0, 1],
-            y=[0, 1],
-            name="Random selection",
-            mode="lines",
-            line=dict(dash="dash"),
+            x=np.r_[0, fraction].tolist(),
+            y=np.r_[0, r].tolist(),
+            mode="lines+markers",
+            name=name,
         )
+        fpr, fnr, _ = det_curve(target, score)
+        figures["det"].add_scatter(
+            x=fpr.tolist(), y=fnr.tolist(), mode="lines+markers", name=name
+        )
+    figures["gain"].add_scatter(
+        x=[0, 1],
+        y=[0, 1],
+        name="Random selection",
+        mode="lines",
+        line=dict(dash="dash"),
+    )
     for key, (title, x_title, y_title, probability_only) in specs.items():
+        if probability_only and not is_probability:
+            continue
         figure = figures[key]
-        if values is None:
-            message = "Provide a class score table or trained model to compute this diagnostic."
-        elif probability_only and not is_probability:
-            message = "Requires probabilities: use a model with predict_proba or mark the score table as probabilities."
-        elif unavailable and key in {"gain", "det"}:
+        message = ""
+        if unavailable and key in {"gain", "det"}:
             message = (
                 "Unavailable (requires positive and negative observations): "
                 + ", ".join(unavailable)
             )
-        else:
-            message = ""
         if message:
             figure.add_annotation(
                 text=message, x=0.5, y=1.08, xref="paper", yref="paper", showarrow=False
@@ -285,6 +297,7 @@ def main(
     header=True,
     infile_trained_model=None,
     score_type="decision",
+    class_names=None,
 ):
     actual = read_labels(infile_input, header)
     predicted = read_labels(infile_output, header)
@@ -309,7 +322,11 @@ def main(
         is_probability = score_type == "probability" and values is not None
         if is_probability:
             validate_probabilities(values)
-    display = [escape(label) for label in classes]
+    names = read_class_names(class_names) if class_names else {}
+    display = [
+        escape(f"{label} ({names[label]})" if label in names else label)
+        for label in classes
+    ]
     matrix = confusion_matrix(actual, predicted, labels=classes)
     precision, recall, f1, support = precision_recall_fscore_support(
         actual, predicted, labels=classes, zero_division=0
@@ -367,78 +384,94 @@ def main(
     )
 
     diagnostic_plots(
-        actual, predicted, classes, values, is_probability, precision, recall, f1
+        actual, classes, display, values, is_probability, precision, recall, f1
     )
 
+    per_class = pd.DataFrame(
+        {
+            "Class": classes,
+            "N": support,
+            "Precision": precision,
+            "Recall": recall,
+            "F1": f1,
+        }
+    )
+    if class_names:
+        per_class.insert(1, "Class_name", [names.get(label) for label in classes])
+
     rows = []
-    for index, label in enumerate(classes):
-        rows.append(
-            ["class", label, support[index], precision[index], recall[index], f1[index]]
-        )
     for average in ("macro", "weighted", "micro"):
         p, r, f, _ = precision_recall_fscore_support(
             actual, predicted, labels=classes, average=average, zero_division=0
         )
-        rows.append([average, "", len(actual), p, r, f])
+        rows.append([average, len(actual), p, r, f, np.nan])
     rows.append(
-        ["accuracy", "", len(actual), np.nan, np.nan, accuracy_score(actual, predicted)]
+        [
+            "accuracy",
+            len(actual),
+            np.nan,
+            np.nan,
+            np.nan,
+            accuracy_score(actual, predicted),
+        ]
     )
     pd.DataFrame(
-        rows, columns=["Scope", "Class", "N", "Precision", "Recall", "F1_or_accuracy"]
+        rows, columns=["Scope", "N", "Precision", "Recall", "F1", "Accuracy"]
     ).to_csv(
-        "output_metrics.tabular",
+        "output_overall_metrics.tabular",
         sep="\t",
         index=False,
         float_format="%.8g",
         na_rep="NA",
     )
 
+    if values is not None:
+        per_class[["ROC_AUC", "Average_precision"]] = score_curves(
+            actual, classes, display, values
+        )
+    per_class.to_csv(
+        "output_per_class_metrics.tabular",
+        sep="\t",
+        index=False,
+        float_format="%.8g",
+        na_rep="NA",
+    )
+
+
+def score_curves(actual, classes, display, values):
     roc, pr = go.Figure(), go.Figure()
     score_rows = []
     unavailable = []
-    if values is not None:
-        for index, label in enumerate(classes):
-            target = (actual == label).astype(int)
-            if target.min() == target.max():
-                unavailable.append(display[index])
-                score_rows.append([label, np.nan, np.nan])
-                continue
-            fpr, tpr, _ = roc_curve(target, values[:, index])
-            p, r, _ = precision_recall_curve(target, values[:, index])
-            area = auc(fpr, tpr)
-            ap = average_precision_score(target, values[:, index])
-            roc.add_scatter(
-                x=fpr.tolist(),
-                y=tpr.tolist(),
-                mode="lines",
-                name=f"{display[index]} (AUC = {area:.3f})",
-            )
-            pr.add_scatter(
-                x=r.tolist(),
-                y=p.tolist(),
-                mode="lines",
-                line_shape="hv",
-                name=f"{display[index]} (AP = {ap:.3f})",
-            )
-            score_rows.append([label, area, ap])
+    for index, label in enumerate(classes):
+        target = (actual == label).astype(int)
+        if target.min() == target.max():
+            unavailable.append(display[index])
+            score_rows.append((np.nan, np.nan))
+            continue
+        fpr, tpr, _ = roc_curve(target, values[:, index])
+        p, r, _ = precision_recall_curve(target, values[:, index])
+        area = auc(fpr, tpr)
+        ap = average_precision_score(target, values[:, index])
         roc.add_scatter(
-            x=[0, 1],
-            y=[0, 1],
+            x=fpr.tolist(),
+            y=tpr.tolist(),
             mode="lines",
-            name="Chance",
-            line=dict(dash="dash", color="#343A40"),
+            name=f"{display[index]} (AUC = {area:.3f})",
         )
-    else:
-        score_rows = [[label, np.nan, np.nan] for label in classes]
-    message = (
-        "Provide a class score table or trained model to compute these curves."
-        if values is None
-        else (
-            "Unavailable (requires positive and negative observations): "
-            + ", ".join(unavailable)
-            if unavailable
-            else ""
+        pr.add_scatter(
+            x=r.tolist(),
+            y=p.tolist(),
+            mode="lines",
+            line_shape="hv",
+            name=f"{display[index]} (AP = {ap:.3f})",
         )
+        score_rows.append((area, ap))
+    roc.add_scatter(
+        x=[0, 1],
+        y=[0, 1],
+        mode="lines",
+        name="Chance",
+        line=dict(dash="dash", color="#343A40"),
     )
     for figure, title, filename, x_title, y_title in (
         (
@@ -456,20 +489,20 @@ def main(
             "Precision",
         ),
     ):
-        if message:
+        if unavailable:
             figure.add_annotation(
-                text=message, x=0.5, y=1.08, xref="paper", yref="paper", showarrow=False
+                text="Unavailable (requires positive and negative observations): "
+                + ", ".join(unavailable),
+                x=0.5,
+                y=1.08,
+                xref="paper",
+                yref="paper",
+                showarrow=False,
             )
         figure.update_xaxes(range=[0, 1])
         figure.update_yaxes(range=[0, 1])
         save_plot(figure, title, filename, x_title, y_title)
-    pd.DataFrame(score_rows, columns=["Class", "ROC_AUC", "Average_precision"]).to_csv(
-        "output_score_metrics.tabular",
-        sep="\t",
-        index=False,
-        float_format="%.8g",
-        na_rep="NA",
-    )
+    return score_rows
 
 
 if __name__ == "__main__":
@@ -477,6 +510,7 @@ if __name__ == "__main__":
     parser.add_argument("-i", "--input", dest="infile_input", required=True)
     parser.add_argument("-j", "--output", dest="infile_output", required=True)
     parser.add_argument("--scores")
+    parser.add_argument("--class-names")
     parser.add_argument(
         "--score-type", choices=["decision", "probability"], default="decision"
     )
