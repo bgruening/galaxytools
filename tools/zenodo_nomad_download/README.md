@@ -29,7 +29,7 @@ No network: the files of each work list are given as "prefetched" inputs.
 | `work_list_uncompressed_limit.json` | A zip above the uncompressed limit is not extracted |
 | `work_list_empty.json` | No records: empty manifest and collections |
 | `work_list_loose.json`, `context_unknown.csv` | Context files keep a fixed type, also with binary bytes |
-| `work_list_pdf.json`, `context_sm_page2.pdf`, `context_broken.pdf`, `context_no_text.pdf` | PDF text in the bundle; a broken PDF and one without text are only reported |
+| `work_list_pdf.json`, `context_sm_page2.pdf`, `context_broken.pdf`, `context_no_text.pdf` | PDF text in the bundle; a broken PDF and one without text are only reported; keywords and related identifiers are passed on |
 | `work_list_windows.json`, `windows_paths.zip` | Zip with `\` between folders (made on Windows); CSV text only for small, non-number tables |
 
 `stm_archive.zip`, `traversal.zip` and `windows_paths.zip` are ignored by the repository's `.gitignore` (`*.zip`) and were

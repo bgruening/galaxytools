@@ -336,6 +336,8 @@ def write_outputs(rows, record, work_list, raw_dir, bundle_dir, context_dir):
         for key in (
             "record_id", "version_doi", "concept_record_id", "concept_doi",
             "license", "title", "creators", "description_html",
+            # Optional in the work list; nexus_llm_input writes them to record.txt.
+            "keywords", "related_identifiers",
         )
     }
     for row in rows:
