@@ -20,6 +20,9 @@
             #if $mode.source_crs and str($mode.source_crs).strip():
                 --source-crs '$mode.source_crs'
             #end if
+            #if $mode.target_crs and str($mode.target_crs).strip():
+                --target-crs '$mode.target_crs'
+            #end if
             &&
             mv out/input_convex_hull_*.GeoJSON out/input_convex_hull.GeoJSON
         #else:
@@ -31,6 +34,9 @@
             --dataset-path input_files
             --output-dir out
             --method collection
+            #if $mode.target_crs and str($mode.target_crs).strip():
+                --target-crs '$mode.target_crs'
+            #end if
             #if $mode.approx_location and str($mode.approx_location).strip():
                 --approx-location '$mode.approx_location'
             #end if
@@ -44,19 +50,45 @@
             </param>
             <when value="single_file">
                 <param name="input" type="data" format="laz,las" label="Point cloud" help="LAS 1.0 to 1.4, any point format."/>
-                <param argument="--source-crs" type="text" value="" optional="true" label="Source CRS" help="Only when the file's own CRS is missing or wrong: an EPSG code (25832, EPSG:25832, or EPSG:32630+3855 with a height system), a WKT, or local. It overrides the CRS in the file; the job stops if the coordinates cannot be in it. Leave empty to use the CRS in the file.">
+                <param argument="--source-crs" type="text" value="" optional="true" label="Source CRS" help="Leave empty to use the file's CRS. To relabel this file without reprojection, enter an EPSG code (25832, EPSG:25832 or EPSG:32630+3855 with a height system) or equivalent WKT. Use local to keep the coordinates and ignore the target CRS.">
                     <!-- Keeps [ ] " so a WKT survives Galaxy's default sanitizer; drops ' because the command single-quotes the value -->
                     <sanitizer invalid_char="">
                         <valid initial="string.printable">
                             <remove value="&apos;"/>
                         </valid>
                     </sanitizer>
-                    <validator type="regex" message="Use an EPSG code, a WKT, or local">^(local|(EPSG:)?[0-9]{4,6}(\+[0-9]{4,6})?|[A-Z][A-Z0-9_]*\[[\s\S]+\])\Z</validator>
+                    <validator type="regex" message="Use an EPSG code, WKT or local. Include EPSG: for a compound code.">^(local|(EPSG:)?[0-9]{4,6}|EPSG:[0-9]{4,6}\+[0-9]{4,6}|[A-Z][A-Z0-9_]*\[[\s\S]+\])\Z</validator>
+                </param>
+                <param argument="--target-crs" type="text" value="" optional="true" label="Target CRS" help="Use one EPSG code for the whole dataset (e.g. EPSG:25832). Choose a 2D projected CRS in metres. The tool reprojects files in other CRSs after applying the source CRS.">
+                    <sanitizer invalid_char="">
+                        <valid initial="string.digits">
+                            <add value="E"/>
+                            <add value="P"/>
+                            <add value="S"/>
+                            <add value="G"/>
+                            <add value=":"/>
+                            <add value="+"/>
+                        </valid>
+                    </sanitizer>
+                    <validator type="regex" message="Use an EPSG code. Include EPSG: for a compound code.">^((EPSG:)?[0-9]{4,6}|EPSG:[0-9]{4,6}\+[0-9]{4,6})\Z</validator>
                 </param>
                 <param argument="--min-density" type="integer" min="1" max="10000" value="10" label="Minimum point density" help="Points per square metre; below it the log shows a warning."/>
             </when>
             <when value="collection">
                 <param name="input_collection" type="data" format="laz,las" multiple="true" label="Standardized point clouds" help="The outputs of the single-file task for all tiles of one dataset."/>
+                <param argument="--target-crs" type="text" value="" optional="true" label="Target CRS" help="Enter the EPSG code of the dataset's 2D projected CRS in metres. Every tile must already match it, including the height system. This step never reprojects tiles.">
+                    <sanitizer invalid_char="">
+                        <valid initial="string.digits">
+                            <add value="E"/>
+                            <add value="P"/>
+                            <add value="S"/>
+                            <add value="G"/>
+                            <add value=":"/>
+                            <add value="+"/>
+                        </valid>
+                    </sanitizer>
+                    <validator type="regex" message="Use an EPSG code. Include EPSG: for a compound code.">^((EPSG:)?[0-9]{4,6}|EPSG:[0-9]{4,6}\+[0-9]{4,6})\Z</validator>
+                </param>
                 <param argument="--approx-location" type="text" optional="true" label="Approximate location (lon, lat)" help="WGS 84 point such as (7.85, 47.99). Used as the dataset location instead of the computed centroid.">
                     <validator type="regex" message="Use a lon, lat tuple such as (7.85, 47.99)">^\s*\(?\s*[-+]?[0-9]+(\.[0-9]+)?\s*,\s*[-+]?[0-9]+(\.[0-9]+)?\s*\)?\s*\Z</validator>
                 </param>
@@ -197,6 +229,74 @@
                 <has_text text="Local and georeferenced tiles are mixed"/>
             </assert_stderr>
         </test>
+        <!-- reproject from the file's EPSG:32632 to the dataset target -->
+        <test expect_num_outputs="3">
+            <conditional name="mode">
+                <param name="task" value="single_file"/>
+                <param name="input" value="mikro.laz" ftype="laz"/>
+                <param name="target_crs" value="EPSG:3857"/>
+            </conditional>
+            <output name="metadata_json" ftype="json">
+                <assert_contents>
+                    <has_json_property_with_value property="source" value='"target_crs"'/>
+                    <has_json_property_with_value property="epsg" value="3857"/>
+                    <has_json_property_with_value property="kind" value='"reproject"'/>
+                </assert_contents>
+            </output>
+        </test>
+        <!-- already in the target CRS -->
+        <test expect_num_outputs="3">
+            <conditional name="mode">
+                <param name="task" value="single_file"/>
+                <param name="input" value="mikro2.laz" ftype="laz"/>
+                <param name="target_crs" value="32632"/>
+            </conditional>
+            <output name="metadata_json" ftype="json">
+                <assert_contents>
+                    <has_json_property_with_value property="source" value='"file_wkt"'/>
+                    <has_json_property_with_value property="epsg" value="32632"/>
+                    <has_json_property_with_value property="conversion" value="{}"/>
+                </assert_contents>
+            </output>
+        </test>
+        <!-- local drops the file CRS and ignores the target -->
+        <test expect_num_outputs="3">
+            <conditional name="mode">
+                <param name="task" value="single_file"/>
+                <param name="input" value="micro.las" ftype="las"/>
+                <param name="source_crs" value="local"/>
+                <param name="target_crs" value="EPSG:3857"/>
+            </conditional>
+            <output name="metadata_json" ftype="json">
+                <assert_contents>
+                    <has_json_property_with_value property="source" value='"local"'/>
+                    <has_json_property_with_value property="epsg" value="null"/>
+                    <has_json_property_with_value property="conversion" value="{}"/>
+                </assert_contents>
+            </output>
+        </test>
+        <!-- geographic target in degrees -->
+        <test expect_failure="true" expect_exit_code="1">
+            <conditional name="mode">
+                <param name="task" value="single_file"/>
+                <param name="input" value="mikro.laz" ftype="laz"/>
+                <param name="target_crs" value="4326"/>
+            </conditional>
+            <assert_stderr>
+                <has_text text="The target CRS EPSG:4326 is geographic (degrees)"/>
+            </assert_stderr>
+        </test>
+        <!-- tiles agree with each other but differ from the target -->
+        <test expect_failure="true" expect_exit_code="1">
+            <conditional name="mode">
+                <param name="task" value="collection"/>
+                <param name="input_collection" value="mikro.laz,mikro2.laz" ftype="laz"/>
+                <param name="target_crs" value="EPSG:3857"/>
+            </conditional>
+            <assert_stderr>
+                <has_text text="Tiles not in the target CRS EPSG:3857"/>
+            </assert_stderr>
+        </test>
     </tests>
     <help><![CDATA[
 **What it does**
@@ -209,11 +309,15 @@ Standardizes a single LAS/LAZ file:
 1. **LAS Validation**: Checks the header and the points, and stops if the file cannot be used (not LAS 1.0 to 1.4, truncated, corrupt or without points)
 2. **Bounding Box**: Writes the header bounding box from the points
 3. **Point Density**: Checks density meets minimum threshold (below it, the log shows a warning)
-4. **CRS Validation**: Verifies CRS is defined and fits the coordinates. A source CRS from the form overrides the file's, and stops the job if it does not fit. Without a usable CRS, the coordinates are kept and marked as local
+4. **CRS Validation**: Checks that the CRS fits the coordinates. **Source CRS** replaces the file's CRS label without reprojecting the points. The job stops if the given CRS does not fit. With ``local``, the CRS check always passes. The tool keeps the coordinates, writes ``LOCAL_CS`` and ignores the target CRS
 5. **Land Check**: Confirms the data is on land (using Natural Earth data), and stops the job if it is at sea
-6. **Reprojection**: Converts degrees, Earth-centred and feet coordinates to UTM
+6. **Reprojection**: Choose one **Target CRS** for the dataset. It must be a 2D projected CRS in metres. After any relabelling, the tool reprojects files in other CRSs into the target. Without a target, it still converts degrees, feet and Earth-centred coordinates to UTM metres
 7. **Format Normalization**: Writes LAS 1.4 with Point Data Format 6, 7 or 8 and one WKT CRS record
 8. **Read-back Check**: Compares the written file with the input, and stops the job if they differ
+
+If the file has no usable CRS, a target alone stops the job.
+Give the file's **Source CRS** to reproject it, or use ``local`` to keep the coordinates.
+For a code with a height system, include the prefix as in ``EPSG:32630+3855``.
 
 **Outputs (single file mode):**
 
@@ -224,7 +328,7 @@ Standardizes a single LAS/LAZ file:
 **Collection Mode** (validation):
 Validates consistency of multiple standardized LAS/LAZ files:
 
-- **CRS Homogeneity**: Checks if all files share the same coordinate reference system, and stops if they do not or if local and georeferenced files are mixed
+- **CRS Homogeneity**: All tiles must share one CRS. Mixing local and georeferenced tiles stops the job. If you set a **Target CRS**, every tile must already match it, including the height system. This step never reprojects tiles
 - **Attribute Consistency**: Verifies attribute names and types across files
 - **Tile Geometry**: Detects overlaps and gaps between tiles, and warns about files more than 100 m from every other file
 - **Global Statistics**: Computes aggregated statistics across all files
