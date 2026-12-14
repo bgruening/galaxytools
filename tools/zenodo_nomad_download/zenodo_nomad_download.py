@@ -42,6 +42,11 @@ NESTED_ARCHIVE_EXTENSIONS = (".zip", ".tar", ".tar.gz", ".tgz", ".gz", ".bz2", "
 # Context files whose text goes into the bundle, for the ELN builder.
 TEXT_EXTENSIONS = (".txt", ".md", ".csv", ".json", ".yaml", ".yml", ".rtf")
 MAX_TEXT_BYTES = 1_000_000
+# A CSV gives text only if it is small and not a table of numbers, such as a table of
+# measurement settings. Data tables are left out: they only fill the LLM context.
+MAX_CSV_BYTES = 300_000
+CSV_SAMPLE_LINES = 40
+MAX_CSV_NUMBER_SHARE = 0.9
 # PDF context files: their text goes into the bundle as `pdf_text`, read by pdftotext (Poppler).
 MAX_PDF_BYTES = 100_000_000
 PDF_TIMEOUT_SECONDS = 120
@@ -137,9 +142,11 @@ def extract(archive, target, max_uncompressed_bytes):
     total = 0
     members = []
     for info in archive.infolist():
-        if info.is_dir():
+        # Zips made on Windows may use `\` between folders; without this the folder rule fails.
+        name = info.filename.replace("\\", "/")
+        if name.endswith("/"):
             continue
-        destination = (target / info.filename).resolve()
+        destination = (target / name).resolve()
         if not destination.is_relative_to(target):
             raise ValueError(f"unsafe path {info.filename!r}")
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -149,7 +156,7 @@ def extract(archive, target, max_uncompressed_bytes):
                 if total > max_uncompressed_bytes:
                     raise UncompressedLimitError()
                 sink.write(chunk)
-        members.append((info.filename, destination))
+        members.append((name, destination))
     return members
 
 
@@ -255,11 +262,33 @@ def strip_rtf(text):
     return re.sub(r"[{}]", "", text).strip()
 
 
+def is_number(cell):
+    try:
+        float(cell)
+    except ValueError:
+        return False
+    return True
+
+
+def is_number_table(text):
+    """True if nearly all cells of the first lines are numbers (or there are no cells)."""
+    lines = text.splitlines()[:CSV_SAMPLE_LINES]
+    cells = [cell.strip() for line in lines for cell in re.split(r"[,;\t]", line)]
+    cells = [cell for cell in cells if cell]
+    if not cells:
+        return True
+    return sum(map(is_number, cells)) / len(cells) >= MAX_CSV_NUMBER_SHARE
+
+
 def context_text(row):
-    """Text of a text-like context file, or None (for example a PDF)."""
-    if not has_extension(row["path"], TEXT_EXTENSIONS) or row["size"] > MAX_TEXT_BYTES:
+    """Text of a text-like context file, or None (for example a PDF or a CSV data table)."""
+    is_csv = has_extension(row["path"], (".csv",))
+    max_bytes = MAX_CSV_BYTES if is_csv else MAX_TEXT_BYTES
+    if not has_extension(row["path"], TEXT_EXTENSIONS) or row["size"] > max_bytes:
         return None
     text = row["_local"].read_text(encoding="utf-8", errors="replace")
+    if is_csv and is_number_table(text):
+        return None
     return strip_rtf(text) if has_extension(row["path"], (".rtf",)) else text
 
 
@@ -307,6 +336,8 @@ def write_outputs(rows, record, work_list, raw_dir, bundle_dir, context_dir):
         for key in (
             "record_id", "version_doi", "concept_record_id", "concept_doi",
             "license", "title", "creators", "description_html",
+            # Optional in the work list; nexus_llm_input writes them to record.txt.
+            "keywords", "related_identifiers",
         )
     }
     for row in rows:

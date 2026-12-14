@@ -142,6 +142,27 @@ def clean_formula(value, changes):
     return formula
 
 
+# A phase prefix before a formula: "h-BN", "hBN", "2H-MoS2", "1T'-WTe2", "alpha-Fe2O3".
+PHASE_PREFIX = re.compile(r"(?:^|[^A-Za-z0-9])(?:[a-z]|(?:[a-z]{1,5}|[α-ω]|\d[A-Z]'?)-)$")
+
+
+def formula_in_quote(formula, quote):
+    """Whether the formula stands as a word in the quote (case counts: Co is not CO).
+
+    Not inside a longer word ("Ti" of "TiSe2", "O" of "O-hBN"); a phase prefix may stand before
+    it. A single element followed by a dash is a label ("Ti-doped"), not the sample.
+    """
+    single = re.fullmatch(r"[A-Z][a-z]?", formula) is not None
+    body = r"\s?".join(re.escape(char) for char in formula)  # PDF text can split a formula
+    for match in re.finditer(body, quote):
+        before, after = quote[:match.start()], quote[match.end():]
+        left = not before or not re.search(r"[A-Za-z0-9\-]$", before) or PHASE_PREFIX.search(before)
+        right = not re.match(r"[A-Za-z0-9]" if not single else r"[A-Za-z0-9\-]", after)
+        if left and right:
+            return True
+    return False
+
+
 def clean_name(value, changes):
     """ASCII name: Greek letters spelled out, dashes as `-`, a formula split by spaces joined."""
     name = value
@@ -216,6 +237,8 @@ def check_field(field, value, evidence, sources, rules, definition, examples):
         raise Dropped("value_not_in_quote")
     if field == FORMULA_FIELD:
         value = clean_formula(value, entry["changes"])
+        if not formula_in_quote(value, quote_text):
+            raise Dropped("formula_not_a_word")
     if field in NAME_FIELDS:
         value = clean_name(value, entry["changes"])
     if field in rules["exact"]:
