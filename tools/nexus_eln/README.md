@@ -22,9 +22,10 @@ The tools hold no domain knowledge. It comes from the pynxtools plugin as input 
 - `nexus_eln_builder` fills the ELN from the record metadata and the context files. The technique
   comes from the first of: the tool parameter; the detection answer, if its quote is in a source
   file; the header markers (only one technique matches); the extension. It never guesses a value.
-- `nexus_llm_input` writes only the job's sections of the instructions, the header, `record.txt`
-  (record title and description) and the context texts; in the ELN job also the rule ELN with the
-  fields to fill set to `null`.
+- `nexus_llm_input` writes only the job's sections of the instructions, the header, `raw_file.txt`
+  (the raw file's path and the context files, nearest folder first), `record.txt` (record title,
+  keywords, related works and description) and the context texts; in the ELN job also the rule ELN
+  with the fields to fill set to `null`.
 - `nexus_eln_llm_merge` keeps an answer's value only when its quote is in a source file and it passes
   the field's checks. Without an answer the rule ELN is the output. The answer format is in its help.
 
@@ -54,11 +55,13 @@ hand-written detection answers.
 | LLM input | `bundle_without_context.json`, `eln_sts.yaml`, `no_header.json` | STS without context or header |
 | LLM input | `bundle_without_context.json`, `eln_no_technique.yaml` | No definition: only the base ELN |
 | LLM input | `const_dos_header.json` | Detection job: the `Detection` section, a gwyddionpy header (JSON), `record.txt` |
+| LLM input | `bundle_folders.json` (hand-written) | A raw file in a folder: context files nearest first in `raw_file.txt`; keywords and related works in `record.txt` |
 | LLM input | `eln_instructions_incomplete.md` | A missing section, or one that misses rule values, fails |
 | merge | `answer_afm_checks.md` (hand-written) | Each field hits one check; quotes with typographic spaces and hyphens or a missing space are still found |
 | merge | `answer_mistral_medium_3_5.md` | Real answer of Mistral Medium 3.5 (LLM Hub, usegalaxy.eu): names made ASCII; a header key alone is no evidence |
+| merge | `answer_sample_names.md`, `answer_formula_phase.md` (hand-written), `bundle_folders.json` | A sample name from a file name is kept; a one-element label (`O-hBN`) is no formula; `BN` from `h-BN` is kept |
 | merge | no answer, `answer_skipped.json`, `answer_no_yaml.md`, `answer_llm_failed.md` | LLM off, skipped step, unreadable answer, failed LLM job: the rule ELN is the output |
-| merge | `answer_header_json.md` (hand-written), `const_dos_header.json` | Header JSON quotes fill header fields only; a JSON key alone is no evidence |
+| merge | `answer_header_json.md` (hand-written), `const_dos_header.json` | Header JSON quotes fill header fields only (sample name yes, formula no); a JSON key alone is no evidence |
 
 `eln_17202182.yaml` and `eln_afm.yaml` are rule ELNs: they have no `Sample` part, because the builder
 never guesses it.
