@@ -1,5 +1,5 @@
-ELN instructions for the LLM, read by the nexus_eln tools. A copy of pynxtools-spm's
-src/pynxtools_spm/galaxy/eln_instructions.md, used by the tests; keep both the same.
+ELN instructions for the LLM, read by the Galaxy nexus_eln tools
+(https://github.com/bgruening/galaxytools/pull/2118).
 
 Each "# <name>" line starts a section; this note is never sent. The tools send:
 - the detection job: "Detection";
@@ -12,7 +12,8 @@ TASK
 Find the technique and the scan mode of one raw scanning probe microscopy (SPM) data file.
 
 FILES (given to you as context; Galaxy adds a number in front, e.g. "3_readme.txt")
-- eln_instructions.txt: this file. NOT A SOURCE. Never quote it.
+- eln_instructions.txt: this file. NOT A SOURCE. Never quote it and never take values from it.
+  Its examples only show the format.
 - <raw file>_header.json, if given: the metadata (header) of the raw file as JSON. A source.
   "meta" holds the metadata of the whole file, "channels" the recorded channels with their own
   metadata. Vendor key groups are joined with "::", for instance "Z-Controller::Controller status".
@@ -43,6 +44,9 @@ HINTS (where to look; the value still needs a quote)
 
 RULES
 1. Use only facts written in the source files. Never guess or use outside knowledge.
+   - The examples in this file (after "Example:", "for instance", "e.g." or "such as")
+     only show the form. They are not facts about this dataset: never use one as a value or
+     a quote unless a source file writes it.
 2. Prefer facts about THIS raw file (named in the header file name). The record and the paper
    may describe several techniques; then use the header.
 3. Every value needs evidence: a quote of at most 25 words and the file name.
@@ -97,6 +101,9 @@ FILES (given to you as context; Galaxy adds a number in front, e.g. "3_readme.tx
 
 RULES
 1. Use only facts written in the source files. Never guess or use outside knowledge.
+   - The examples in this file (after "Example:", "for instance", "e.g." or "such as")
+     only show the form. They are not facts about this dataset: never use one as a value or
+     a quote unless a source file writes it.
 2. Fill only the fields of base_eln.txt whose value is null. Keep every other value as it is.
    Do not add, remove or rename keys.
 3. If a value is not in the source files, leave it null. Do not write "unknown".
@@ -133,8 +140,9 @@ RULES
    phase, surface), plus English words for its form (single crystal, thin film, flake, powder).
    - ASCII only: spell Greek letters (alpha-, beta-), no subscripts, no markup.
    - Do not invent a long English chemical name; it may go in the description.
-   - Without a formula, use the name or short name the files use, for instance from a folder
-     or file name in raw_file.txt.
+   - Without a formula, use the name or short name a source gives the sample, for instance
+     PTCDA from a raw file path such as ".../AALS-...-PTCDA-....dat" in raw_file.txt.
+     If no source names the sample, leave the name null.
    Form: <phase>-<formula>(<surface>) <form>
    Example: "2H-MoS2(001) flake"
 10. experiment_description: 1 to 5 sentences: what was measured in this raw file and why.
