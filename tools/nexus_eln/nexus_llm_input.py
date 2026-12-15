@@ -13,7 +13,9 @@ Written to ``--out-dir``:
 - ``base_eln.txt`` (``eln`` only): the rule ELN, with the fields the LLM may fill set to null;
 - ``<raw file>_header.json`` (the header's metadata), or ``<raw file>_header.txt`` when the
   header is the file's leading text;
-- ``record.txt``: the record's title and description;
+- ``raw_file.txt``: the raw file's path and the context files, nearest folder first (names
+  of folders and files often name the sample);
+- ``record.txt``: the record's title, keywords, related works and description;
 - one text file per context file with text (a PDF's ``pdf_text``), named after the file.
 
 Without a definition, the ``eln`` stage writes only ``base_eln.txt``; the check step then keeps
@@ -34,6 +36,7 @@ import yaml
 logger = logging.getLogger("nexus_llm_input")
 
 INSTRUCTIONS_NAME, BASE_ELN_NAME, RECORD_NAME = "eln_instructions.txt", "base_eln.txt", "record.txt"
+RAW_FILE_NAME = "raw_file.txt"
 BASE_ELN_NOTE = "# Fill only the null fields; keep every other value.\n"
 # Sections of the instructions file; the ELN job also gets the section of its definition.
 DETECTION, COMMON, OUTPUT = "Detection", "Common", "Output"
@@ -216,11 +219,48 @@ def header_source(header_path):
     return ".json", text
 
 
+def related_lines(record):
+    """One line per related work of the record (Zenodo `related_identifiers`), e.g. the paper."""
+    lines = []
+    for item in record.get("related_identifiers") or []:
+        if isinstance(item, dict) and item.get("identifier"):
+            relation = f" ({item['relation']})" if item.get("relation") else ""
+            lines.append(f"Related work{relation}: {item['identifier']}")
+    return lines
+
+
 def record_text(record):
-    """The record's title and description as text; empty if it has neither."""
+    """The record's title, keywords, related works and description as text; empty if none."""
     title, description = record.get("title") or "", plain_text(record.get("description_html"))
-    parts = [f"Title: {title}" if title else "", description]
-    return "\n\n".join(part for part in parts if part) + "\n" if title or description else ""
+    keywords = [str(word) for word in record.get("keywords") or [] if str(word).strip()]
+    head = [f"Title: {title}" if title else "", f"Keywords: {'; '.join(keywords)}" if keywords else ""]
+    head = "\n".join(line for line in head + related_lines(record) if line)
+    parts = [part for part in (head, description) if part]
+    return "\n\n".join(parts) + "\n" if parts else ""
+
+
+def folders_up(raw_path, path):
+    """How many folders up from the raw file's folder `path` lies (0: the same folder)."""
+    raw_parts, parts = PurePosixPath(raw_path).parent.parts, PurePosixPath(path).parent.parts
+    shared = 0
+    while shared < min(len(raw_parts), len(parts)) and raw_parts[shared] == parts[shared]:
+        shared += 1
+    return len(raw_parts) - shared
+
+
+def raw_file_text(raw_path, context):
+    """The raw file's path and the context files given to the LLM, nearest folder first.
+
+    `context` holds (name as given, path in the record) pairs.
+    """
+    lines = [f"Raw file: {raw_path}"]
+    if context:
+        lines += ["", "Context files, from the raw file's folder to the whole record:"]
+        for name, path in sorted(context, key=lambda item: (folders_up(raw_path, item[1]), item[1])):
+            up = folders_up(raw_path, path)
+            where = "same folder" if up == 0 else f"{up} folder{'s' if up > 1 else ''} up"
+            lines.append(f"- {name}: {path} ({where})")
+    return "\n".join(lines) + "\n"
 
 
 def source_files(bundle, header_path):
@@ -228,7 +268,7 @@ def source_files(bundle, header_path):
 
     Also used by nexus_eln_llm_merge to check the quotes against the same texts.
     """
-    taken, sources = {INSTRUCTIONS_NAME, BASE_ELN_NAME, RECORD_NAME}, []
+    taken, sources = {INSTRUCTIONS_NAME, BASE_ELN_NAME, RECORD_NAME, RAW_FILE_NAME}, []
     raw_path = bundle["raw"]["path"]
     header = header_source(header_path)
     if header:
@@ -239,10 +279,14 @@ def source_files(bundle, header_path):
     if record:
         sources.append({"name": RECORD_NAME, "kind": "record", "path": None, "text": record})
     texts, left_out = context_texts(bundle)
+    context = []
     for path, text in texts:
         name = unique_name(safe_name(PurePosixPath(path).name), taken)
-        sources.append({"name": name, "kind": "context", "path": path, "text": text})
-    return sources, left_out
+        context.append({"name": name, "kind": "context", "path": path, "text": text})
+    pairs = [(item["name"], item["path"]) for item in context]
+    sources.append({"name": RAW_FILE_NAME, "kind": "raw_file", "path": raw_path,
+                    "text": raw_file_text(raw_path, pairs)})
+    return sources + context, left_out
 
 
 def main():
