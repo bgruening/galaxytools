@@ -2,7 +2,7 @@
     <description>Store method results as sidecars and assemble point clouds</description>
     <macros>
         <token name="@TOOL_VERSION@">0.1.1</token>
-        <token name="@VERSION_SUFFIX@">0</token>
+        <token name="@VERSION_SUFFIX@">1</token>
         <xml name="generation">
             <param argument="--generation" type="text" label="Standard generation id" help="Which standardization the points come from. The platform fills this in; by hand, use any UUID and the same one for every task">
                 <validator type="regex" message="A generation UUID is required">^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z</validator>
@@ -13,7 +13,19 @@
         </xml>
         <xml name="sidecars">
             <repeat name="sidecars" title="Sidecar" help="Add one per method result to include; none gives the points only">
-                <param argument="--sidecar" type="data" format="parquet" label="Sidecar"/>
+                <param argument="--sidecar" type="data" optional="true" format="parquet" label="Sidecar"/>
+            </repeat>
+        </xml>
+        <xml name="columns">
+            <param argument="--columns" type="text" label="Columns to keep" help="Comma-separated names of the columns to store, for example PredInstance_SAT,PredSemantic_SAT. Every other added column is left out with a warning.">
+                <validator type="regex" message="Comma-separated column names without spaces">^[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*\Z</validator>
+            </param>
+        </xml>
+        <xml name="collection_inputs">
+            <param argument="--base" type="data_collection" collection_type="list" format="laz" label="Standard base point clouds"/>
+            <expand macro="generation"/>
+            <repeat name="sidecars" title="Sidecar" help="Add one collection per method result to include; none gives the points only">
+                <param argument="--sidecar" type="data_collection" collection_type="list" optional="true" format="parquet" label="Sidecars"/>
             </repeat>
         </xml>
     </macros>
@@ -23,33 +35,70 @@
     <version_command>python /src/run.py --version</version_command>
     <command detect_errors="exit_code"><![CDATA[
         #import re
-        #if $operation.task == 'export'
-            #set $item_id = str($operation.enriched.element_identifier)
-        #else
-            #set $item_id = str($operation.base.element_identifier)
-        #end if
-        #if not re.match(r'^[0-9]+\Z', $item_id)
-            #set $item_id = 'invalid'
-        #end if
-        python -u /src/run.py '$operation.task'
-        --generation '$operation.generation'
-        --item '$item_id'
-        #if $operation.task == 'export'
-            --enriched '$operation.enriched'
-            --columns '$operation.columns'
-            --output sidecar.parquet
-        #else
-            --base '$operation.base'
+        #set $task = str($operation.task).split('_')[0]
+        #set $whole = str($operation.task).endswith('_collection')
+        #set $driver = $operation.enriched if $task == 'export' else $operation.base
+        #set $active_sidecars = []
+        #if $task != 'export'
             #for $selected in $operation.sidecars
-                --sidecar '$selected.sidecar'
+                #set $sc = $selected.sidecar
+                #if $sc and all(d and d.ext != 'expression.json' for d in ($sc if $whole else [$sc]))
+                    #silent $active_sidecars.append($sc)
+                #end if
             #end for
-            #if $operation.task == 'assemble'
-                --output member.laz
-            #else
-                --member '$operation.member'
-            #end if
         #end if
-        --report '$report'
+        #if $whole
+            mkdir -p 'out' 'out_member' 'out_report' || exit 1;
+            status=0;
+        #end if
+        #for $dataset in ($driver if $whole else [$driver])
+            #set $key = str($dataset.element_identifier)
+            #set $item_id = $key if re.match(r'^[0-9]+\Z', $key) else 'invalid'
+            #if $whole
+                #set $missing = None
+                #for $sc in $active_sidecars
+                    #if $key not in $sc.keys()
+                        #set $missing = 'sidecar'
+                    #end if
+                #end for
+                #if $task == 'check' and $key not in $operation.member.keys()
+                    #set $missing = 'member'
+                #end if
+                #if $missing
+                    echo '$task failed for item ${item_id}: missing $missing element' >&2;
+                    if [ "\$status" -eq 0 ]; then status=2; fi;
+                    #continue
+                #end if
+            #end if
+            python -u /src/run.py '$task'
+            --generation '$operation.generation'
+            --item '$item_id'
+            #if $task == 'export'
+                --enriched '$dataset'
+                --columns '$operation.columns'
+                --output '${"out/" + $item_id + ".parquet" if $whole else "sidecar.parquet"}'
+            #else
+                --base '$dataset'
+                #for $sc in $active_sidecars
+                    --sidecar '${$sc[$key] if $whole else $sc}'
+                #end for
+                #if $task == 'assemble'
+                    --output '${"out_member/" + $item_id + ".laz" if $whole else "member.laz"}'
+                #else
+                    --member '${$operation.member[$key] if $whole else $operation.member}'
+                #end if
+            #end if
+            #if $whole
+                --report 'out_report/${item_id}.json'
+                && echo '$task completed for item $item_id'
+                || { status=\$?; echo '$task failed for item $item_id' >&2; };
+            #else
+                --report '$report'
+            #end if
+        #end for
+        #if $whole
+            exit "\$status"
+        #end if
     ]]></command>
     <inputs>
         <conditional name="operation">
@@ -57,12 +106,14 @@
                 <option value="export">Export: cut one method's new columns out of its result</option>
                 <option value="assemble">Assemble: build the download point cloud from base and sidecars</option>
                 <option value="check">Check: verify a published download point cloud</option>
+                <option value="export_collection">Export (whole collection, one job)</option>
+                <option value="assemble_collection">Assemble (whole collection, one job)</option>
+                <option value="check_collection">Check (whole collection, one job)</option>
             </param>
             <when value="export">
+                <param name="map_over" type="data" format="laz" optional="true" label="Standard base for mapping" help="Connect the standard collection when exporting an optional method. Galaxy then creates one skipped output per item if the method is absent. The command does not read this input."/>
                 <param argument="--enriched" type="data" format="laz" label="Method result point cloud" help="One item's method output; its collection element identifier (or dataset name outside a collection) must be a positive numeric item id"/>
-                <param argument="--columns" type="text" label="Columns to keep" help="Comma-separated names of the columns to store, for example PredInstance_SAT,PredSemantic_SAT. Every other added column is left out with a warning.">
-                    <validator type="regex" message="Comma-separated column names without spaces">^[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*\Z</validator>
-                </param>
+                <expand macro="columns"/>
                 <expand macro="generation"/>
             </when>
             <when value="assemble">
@@ -76,6 +127,18 @@
                 <expand macro="sidecars"/>
                 <param argument="--member" type="data" format="laz" label="Point cloud to verify" help="The download point cloud made by assemble"/>
             </when>
+            <when value="export_collection">
+                <param argument="--enriched" type="data_collection" collection_type="list" format="laz" label="Method result point clouds"/>
+                <expand macro="columns"/>
+                <expand macro="generation"/>
+            </when>
+            <when value="assemble_collection">
+                <expand macro="collection_inputs"/>
+            </when>
+            <when value="check_collection">
+                <expand macro="collection_inputs"/>
+                <param argument="--member" type="data_collection" collection_type="list" format="laz" label="Point clouds to verify"/>
+            </when>
         </conditional>
     </inputs>
     <outputs>
@@ -85,7 +148,21 @@
         <data name="member" format="laz" from_work_dir="member.laz" label="${tool.name} on ${on_string}: Point cloud">
             <filter>operation['task'] == 'assemble'</filter>
         </data>
-        <data name="report" format="json" label="${tool.name} on ${on_string}: Report"/>
+        <data name="report" format="json" label="${tool.name} on ${on_string}: Report">
+            <filter>operation['task'] in ('export', 'assemble', 'check')</filter>
+        </data>
+        <collection name="sidecars" type="list" label="${tool.name} on ${on_string}: Sidecars">
+            <filter>operation['task'] == 'export_collection'</filter>
+            <discover_datasets pattern="__name_and_ext__" directory="out"/>
+        </collection>
+        <collection name="members" type="list" label="${tool.name} on ${on_string}: Point clouds">
+            <filter>operation['task'] == 'assemble_collection'</filter>
+            <discover_datasets pattern="__name_and_ext__" directory="out_member"/>
+        </collection>
+        <collection name="reports" type="list" label="${tool.name} on ${on_string}: Reports">
+            <filter>operation['task'] in ('export_collection', 'assemble_collection', 'check_collection')</filter>
+            <discover_datasets pattern="__name_and_ext__" directory="out_report"/>
+        </collection>
     </outputs>
     <tests>
         <!-- Export both SAT columns and verify the actual Parquet values. -->
@@ -162,6 +239,27 @@
                 <param name="task" value="assemble"/>
                 <param name="base" value="11353" ftype="laz"/>
                 <param name="generation" value="0b0a6f1e-6a4e-4d8e-9f3c-1d2e3f4a5b6c"/>
+                <repeat name="sidecars">
+                    <param name="sidecar" value="sat.parquet" ftype="parquet"/>
+                </repeat>
+            </conditional>
+            <output name="member" file="sat.laz" ftype="laz"/>
+            <output name="report" ftype="json">
+                <assert_contents>
+                    <has_json_property_with_value property="points" value="500"/>
+                    <has_json_property_with_value property="dimensions" value="[&quot;PredInstance_SAT&quot;, &quot;PredSemantic_SAT&quot;]"/>
+                </assert_contents>
+            </output>
+        </test>
+        <!-- An omitted first sidecar leaves the second in place. -->
+        <test expect_num_outputs="2">
+            <conditional name="operation">
+                <param name="task" value="assemble"/>
+                <param name="base" value="11353" ftype="laz"/>
+                <param name="generation" value="0b0a6f1e-6a4e-4d8e-9f3c-1d2e3f4a5b6c"/>
+                <repeat name="sidecars">
+                    <param name="sidecar" value_json="null"/>
+                </repeat>
                 <repeat name="sidecars">
                     <param name="sidecar" value="sat.parquet" ftype="parquet"/>
                 </repeat>
@@ -275,6 +373,124 @@
                 <has_text text="item must be a positive Dataset item id"/>
             </assert_stderr>
         </test>
+        <!-- sat_11354.parquet was exported from sat/11353 (500 points) with the 0.1.1 image,
+             item 11354 and the columns and generation below. -->
+        <test expect_num_outputs="2">
+            <conditional name="operation">
+                <param name="task" value="export_collection"/>
+                <param name="enriched">
+                    <collection type="list">
+                        <element name="11353" value="sat/11353" ftype="laz"/>
+                        <element name="11354" value="sat/11353" ftype="laz"/>
+                    </collection>
+                </param>
+                <param name="columns" value="PredInstance_SAT,PredSemantic_SAT"/>
+                <param name="generation" value="0b0a6f1e-6a4e-4d8e-9f3c-1d2e3f4a5b6c"/>
+            </conditional>
+            <output_collection name="sidecars" type="list" count="2">
+                <element name="11353" file="sat.parquet"/>
+                <element name="11354" file="sat_11354.parquet"/>
+            </output_collection>
+            <output_collection name="reports" type="list" count="2"/>
+        </test>
+        <!-- The first method is absent. The second lists the items in reverse order. -->
+        <test expect_num_outputs="2">
+            <conditional name="operation">
+                <param name="task" value="assemble_collection"/>
+                <param name="base">
+                    <collection type="list">
+                        <element name="11353" value="base.laz" ftype="laz"/>
+                        <element name="11354" value="base.laz" ftype="laz"/>
+                    </collection>
+                </param>
+                <param name="generation" value="0b0a6f1e-6a4e-4d8e-9f3c-1d2e3f4a5b6c"/>
+                <repeat name="sidecars">
+                    <param name="sidecar">
+                        <collection type="list"/>
+                    </param>
+                </repeat>
+                <repeat name="sidecars">
+                    <param name="sidecar">
+                        <collection type="list">
+                            <element name="11354" value="sat_11354.parquet" ftype="parquet"/>
+                            <element name="11353" value="sat.parquet" ftype="parquet"/>
+                        </collection>
+                    </param>
+                </repeat>
+            </conditional>
+            <output_collection name="members" type="list" count="2">
+                <element name="11353" file="sat.laz"/>
+                <element name="11354" file="sat.laz"/>
+            </output_collection>
+            <output_collection name="reports" type="list" count="2"/>
+        </test>
+        <!-- Check both assembled point clouds in one job. -->
+        <test expect_num_outputs="1">
+            <conditional name="operation">
+                <param name="task" value="check_collection"/>
+                <param name="base">
+                    <collection type="list">
+                        <element name="11353" value="base.laz" ftype="laz"/>
+                        <element name="11354" value="base.laz" ftype="laz"/>
+                    </collection>
+                </param>
+                <param name="generation" value="0b0a6f1e-6a4e-4d8e-9f3c-1d2e3f4a5b6c"/>
+                <repeat name="sidecars">
+                    <param name="sidecar">
+                        <collection type="list">
+                            <element name="11354" value="sat_11354.parquet" ftype="parquet"/>
+                            <element name="11353" value="sat.parquet" ftype="parquet"/>
+                        </collection>
+                    </param>
+                </repeat>
+                <param name="member">
+                    <collection type="list">
+                        <element name="11354" value="sat.laz" ftype="laz"/>
+                        <element name="11353" value="sat.laz" ftype="laz"/>
+                    </collection>
+                </param>
+            </conditional>
+            <output_collection name="reports" type="list" count="2">
+                <element name="11353" ftype="json">
+                    <assert_contents>
+                        <has_json_property_with_value property="item_id" value="11353"/>
+                        <has_json_property_with_value property="points" value="500"/>
+                    </assert_contents>
+                </element>
+                <element name="11354" ftype="json">
+                    <assert_contents>
+                        <has_json_property_with_value property="item_id" value="11354"/>
+                        <has_json_property_with_value property="points" value="500"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <!-- The first item lacks a sidecar. The second must still finish. -->
+        <test expect_failure="true" expect_exit_code="2">
+            <conditional name="operation">
+                <param name="task" value="assemble_collection"/>
+                <param name="base">
+                    <collection type="list">
+                        <element name="11353" value="base.laz" ftype="laz"/>
+                        <element name="11354" value="base.laz" ftype="laz"/>
+                    </collection>
+                </param>
+                <param name="generation" value="0b0a6f1e-6a4e-4d8e-9f3c-1d2e3f4a5b6c"/>
+                <repeat name="sidecars">
+                    <param name="sidecar">
+                        <collection type="list">
+                            <element name="11354" value="sat_11354.parquet" ftype="parquet"/>
+                        </collection>
+                    </param>
+                </repeat>
+            </conditional>
+            <assert_stderr>
+                <has_text text="assemble failed for item 11353: missing sidecar element"/>
+            </assert_stderr>
+            <assert_stdout>
+                <has_text text="assemble completed for item 11354"/>
+            </assert_stdout>
+        </test>
     </tests>
     <help><![CDATA[
 **What it does**
@@ -323,6 +539,14 @@ without a file extension. The item id is read from that dataset name.
 Use one *Sidecar* entry per method and select that method's collection in
 Galaxy's batch input mode. This lets Galaxy map the standardized file and each
 method's sidecar together for every item.
+
+**Whole collection**
+
+Choose a *whole collection* task to process every item in one job. Each input
+is a list with numeric item ids as element identifiers. Assemble and check
+match elements by identifier, so the lists can be in different orders.
+Omit a method's sidecar list to leave it out for every item. A missing item
+in a supplied list fails the job after the remaining items have run.
 
 **Standard generation id**
 
