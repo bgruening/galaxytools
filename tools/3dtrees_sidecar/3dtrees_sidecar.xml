@@ -22,10 +22,10 @@
             </param>
         </xml>
         <xml name="collection_inputs">
-            <param argument="--base" type="data_collection" collection_type="list" format="laz" label="Standard base point clouds"/>
+            <param argument="--base" type="data" multiple="true" format="laz" label="Standard base point clouds"/>
             <expand macro="generation"/>
             <repeat name="sidecars" title="Sidecar" help="Add one collection per method result to include; none gives the points only">
-                <param argument="--sidecar" type="data_collection" collection_type="list" optional="true" format="parquet" label="Sidecars"/>
+                <param argument="--sidecar" type="data" multiple="true" optional="true" format="parquet" label="Sidecars"/>
             </repeat>
         </xml>
     </macros>
@@ -50,18 +50,46 @@
         #if $whole
             mkdir -p 'out' 'out_member' 'out_report' || exit 1;
             status=0;
+            #set $inputs = [('enriched' if $task == 'export' else 'base', $driver)]
+            #silent $inputs.extend(('sidecar', sc) for sc in $active_sidecars)
+            #if $task == 'check'
+                #silent $inputs.append(('member', $operation.member))
+            #end if
+            #set $active_sidecars = []
+            #set $duplicates = set()
+            #for $kind, $datasets in $inputs
+                #set $by_id = {}
+                #for $d in $datasets
+                    #set $key = str($d.element_identifier)
+                    #if $key in $by_id and $key not in $duplicates
+                        #silent $duplicates.add($key)
+                        #set $item_id = $key if re.match(r'^[0-9]+\Z', $key) else 'invalid'
+                        echo '$task failed for item ${item_id}: duplicate $kind identifier' >&2;
+                        status=2;
+                    #end if
+                    #silent $by_id.update({$key: $d})
+                #end for
+                #if $kind == 'sidecar'
+                    #silent $active_sidecars.append($by_id)
+                #else if $kind == 'member'
+                    #set $members = $by_id
+                #end if
+            #end for
         #end if
         #for $dataset in ($driver if $whole else [$driver])
             #set $key = str($dataset.element_identifier)
             #set $item_id = $key if re.match(r'^[0-9]+\Z', $key) else 'invalid'
             #if $whole
+                #if $key in $duplicates
+                    #continue
+                #end if
                 #set $missing = None
                 #for $sc in $active_sidecars
-                    #if $key not in $sc.keys()
+                    #if $key not in $sc
                         #set $missing = 'sidecar'
                     #end if
                 #end for
-                #if $task == 'check' and $key not in $operation.member.keys()
+                #if $task == 'check' and $key not in $members
                     #set $missing = 'member'
                 #end if
                 #if $missing
@@ -80,12 +108,12 @@
             #else
                 --base '$dataset'
                 #for $sc in $active_sidecars
-                    --sidecar '${$sc[$key] if $whole else $sc}'
+                    --sidecar '${$sc.get($key) if $whole else $sc}'
                 #end for
                 #if $task == 'assemble'
                     --output '${"out_member/" + $item_id + ".laz" if $whole else "member.laz"}'
                 #else
-                    --member '${$operation.member[$key] if $whole else $operation.member}'
+                    --member '${$members[$key] if $whole else $operation.member}'
                 #end if
             #end if
             #if $whole
@@ -128,7 +156,7 @@
                 <param argument="--member" type="data" format="laz" label="Point cloud to verify" help="The download point cloud made by assemble"/>
             </when>
             <when value="export_collection">
-                <param argument="--enriched" type="data_collection" collection_type="list" format="laz" label="Method result point clouds"/>
+                <param argument="--enriched" type="data" multiple="true" format="laz" label="Method result point clouds"/>
                 <expand macro="columns"/>
                 <expand macro="generation"/>
             </when>
@@ -137,7 +165,7 @@
             </when>
             <when value="check_collection">
                 <expand macro="collection_inputs"/>
-                <param argument="--member" type="data_collection" collection_type="list" format="laz" label="Point clouds to verify"/>
+                <param argument="--member" type="data" multiple="true" format="laz" label="Point clouds to verify"/>
             </when>
         </conditional>
     </inputs>
@@ -378,12 +406,7 @@
         <test expect_num_outputs="2">
             <conditional name="operation">
                 <param name="task" value="export_collection"/>
-                <param name="enriched">
-                    <collection type="list">
-                        <element name="11353" value="sat/11353" ftype="laz"/>
-                        <element name="11354" value="sat/11353" ftype="laz"/>
-                    </collection>
-                </param>
+                <param name="enriched" value="sat/11353,sat/11354" ftype="laz"/>
                 <param name="columns" value="PredInstance_SAT,PredSemantic_SAT"/>
                 <param name="generation" value="0b0a6f1e-6a4e-4d8e-9f3c-1d2e3f4a5b6c"/>
             </conditional>
@@ -397,25 +420,13 @@
         <test expect_num_outputs="2">
             <conditional name="operation">
                 <param name="task" value="assemble_collection"/>
-                <param name="base">
-                    <collection type="list">
-                        <element name="11353" value="base.laz" ftype="laz"/>
-                        <element name="11354" value="base.laz" ftype="laz"/>
-                    </collection>
-                </param>
+                <param name="base" value="11353,11354" ftype="laz"/>
                 <param name="generation" value="0b0a6f1e-6a4e-4d8e-9f3c-1d2e3f4a5b6c"/>
                 <repeat name="sidecars">
-                    <param name="sidecar">
-                        <collection type="list"/>
-                    </param>
+                    <param name="sidecar"/>
                 </repeat>
                 <repeat name="sidecars">
-                    <param name="sidecar">
-                        <collection type="list">
-                            <element name="11354" value="sat_11354.parquet" ftype="parquet"/>
-                            <element name="11353" value="sat.parquet" ftype="parquet"/>
-                        </collection>
-                    </param>
+                    <param name="sidecar" value="sidecars/11354,sidecars/11353" ftype="parquet"/>
                 </repeat>
             </conditional>
             <output_collection name="members" type="list" count="2">
@@ -428,27 +439,12 @@
         <test expect_num_outputs="1">
             <conditional name="operation">
                 <param name="task" value="check_collection"/>
-                <param name="base">
-                    <collection type="list">
-                        <element name="11353" value="base.laz" ftype="laz"/>
-                        <element name="11354" value="base.laz" ftype="laz"/>
-                    </collection>
-                </param>
+                <param name="base" value="11353,11354" ftype="laz"/>
                 <param name="generation" value="0b0a6f1e-6a4e-4d8e-9f3c-1d2e3f4a5b6c"/>
                 <repeat name="sidecars">
-                    <param name="sidecar">
-                        <collection type="list">
-                            <element name="11354" value="sat_11354.parquet" ftype="parquet"/>
-                            <element name="11353" value="sat.parquet" ftype="parquet"/>
-                        </collection>
-                    </param>
+                    <param name="sidecar" value="sidecars/11354,sidecars/11353" ftype="parquet"/>
                 </repeat>
-                <param name="member">
-                    <collection type="list">
-                        <element name="11354" value="sat.laz" ftype="laz"/>
-                        <element name="11353" value="sat.laz" ftype="laz"/>
-                    </collection>
-                </param>
+                <param name="member" value="sat/11354,sat/11353" ftype="laz"/>
             </conditional>
             <output_collection name="reports" type="list" count="2">
                 <element name="11353" ftype="json">
@@ -469,23 +465,31 @@
         <test expect_failure="true" expect_exit_code="2">
             <conditional name="operation">
                 <param name="task" value="assemble_collection"/>
-                <param name="base">
-                    <collection type="list">
-                        <element name="11353" value="base.laz" ftype="laz"/>
-                        <element name="11354" value="base.laz" ftype="laz"/>
-                    </collection>
-                </param>
+                <param name="base" value="11353,11354" ftype="laz"/>
                 <param name="generation" value="0b0a6f1e-6a4e-4d8e-9f3c-1d2e3f4a5b6c"/>
                 <repeat name="sidecars">
-                    <param name="sidecar">
-                        <collection type="list">
-                            <element name="11354" value="sat_11354.parquet" ftype="parquet"/>
-                        </collection>
-                    </param>
+                    <param name="sidecar" value="sidecars/11354" ftype="parquet"/>
                 </repeat>
             </conditional>
             <assert_stderr>
                 <has_text text="assemble failed for item 11353: missing sidecar element"/>
+            </assert_stderr>
+            <assert_stdout>
+                <has_text text="assemble completed for item 11354"/>
+            </assert_stdout>
+        </test>
+        <!-- Two base datasets named 11353 must not overwrite one another. -->
+        <test expect_failure="true" expect_exit_code="2">
+            <conditional name="operation">
+                <param name="task" value="assemble_collection"/>
+                <param name="base" value="11353,sat/11353,11354" ftype="laz"/>
+                <param name="generation" value="0b0a6f1e-6a4e-4d8e-9f3c-1d2e3f4a5b6c"/>
+                <repeat name="sidecars">
+                    <param name="sidecar" value="sidecars/11353,sidecars/11354" ftype="parquet"/>
+                </repeat>
+            </conditional>
+            <assert_stderr>
+                <has_text text="assemble failed for item 11353: duplicate base identifier"/>
             </assert_stderr>
             <assert_stdout>
                 <has_text text="assemble completed for item 11354"/>
@@ -543,10 +547,11 @@ method's sidecar together for every item.
 **Whole collection**
 
 Choose a *whole collection* task to process every item in one job. Each input
-is a list with numeric item ids as element identifiers. Assemble and check
-match elements by identifier, so the lists can be in different orders.
-Omit a method's sidecar list to leave it out for every item. A missing item
-in a supplied list fails the job after the remaining items have run.
+accepts a collection with numeric item ids as element identifiers or several
+datasets named by item id, without file extensions. Assemble and check match
+items by id, so the inputs can be in different orders. Omit a method's
+sidecars to leave it out for every item. A missing or duplicate id in an
+input fails the job after the remaining items have run.
 
 **Standard generation id**
 
