@@ -1,5 +1,5 @@
-ELN instructions for the LLM, read by the nexus_eln tools. A copy of pynxtools-spm's
-src/pynxtools_spm/galaxy/eln_instructions.md, used by the tests; keep both the same.
+ELN instructions for the LLM, read by the Galaxy nexus_eln tools
+(https://github.com/bgruening/galaxytools/pull/2118).
 
 Each "# <name>" line starts a section; this note is never sent. The tools send:
 - the detection job: "Detection";
@@ -12,12 +12,16 @@ TASK
 Find the technique and the scan mode of one raw scanning probe microscopy (SPM) data file.
 
 FILES (given to you as context; Galaxy adds a number in front, e.g. "3_readme.txt")
-- eln_instructions.txt: this file. NOT A SOURCE. Never quote it.
+- eln_instructions.txt: this file. NOT A SOURCE. Never quote it and never take values from it.
+  Its examples only show the format.
 - <raw file>_header.json, if given: the metadata (header) of the raw file as JSON. A source.
   "meta" holds the metadata of the whole file, "channels" the recorded channels with their own
   metadata. Vendor key groups are joined with "::", for instance "Z-Controller::Controller status".
 - <raw file>_header.txt, if given instead: the header lines of the raw file as text. A source.
-- record.txt: the title and description of the dataset's Zenodo record. A source.
+- raw_file.txt: the path of the raw file in the dataset, and the context files from the nearest
+  folder to the whole record. A source. Folder and file names may name the sample.
+- record.txt: the title, keywords, related works and description of the dataset's Zenodo record.
+  A source.
 - All other files: the dataset's context files (readme, notes, text of the paper and its
   supplement). Sources.
 
@@ -40,6 +44,9 @@ HINTS (where to look; the value still needs a quote)
 
 RULES
 1. Use only facts written in the source files. Never guess or use outside knowledge.
+   - The examples in this file (after "Example:", "for instance", "e.g." or "such as")
+     only show the form. They are not facts about this dataset: never use one as a value or
+     a quote unless a source file writes it.
 2. Prefer facts about THIS raw file (named in the header file name). The record and the paper
    may describe several techniques; then use the header.
 3. Every value needs evidence: a quote of at most 25 words and the file name.
@@ -85,32 +92,47 @@ FILES (given to you as context; Galaxy adds a number in front, e.g. "3_readme.tx
   metadata. Vendor key groups are joined with "::", for instance "Z-Controller::Controller status".
   A value with a unit is written as {"value": 2.1, "unit": "V"}.
 - <raw file>_header.txt, if given instead: the header lines of the raw file as text. A source.
-- record.txt: the title and description of the dataset's Zenodo record. A source.
+- raw_file.txt: the path of the raw file in the dataset, and the context files from the nearest
+  folder to the whole record. A source. Folder and file names may name the sample.
+- record.txt: the title, keywords, related works and description of the dataset's Zenodo record.
+  A source.
 - All other files: the dataset's context files (readme, notes, text of the paper and its
   supplement). Sources. The text of a PDF is given as a .txt file with the PDF's name.
 
 RULES
 1. Use only facts written in the source files. Never guess or use outside knowledge.
+   - The examples in this file (after "Example:", "for instance", "e.g." or "such as")
+     only show the form. They are not facts about this dataset: never use one as a value or
+     a quote unless a source file writes it.
 2. Fill only the fields of base_eln.txt whose value is null. Keep every other value as it is.
    Do not add, remove or rename keys.
 3. If a value is not in the source files, leave it null. Do not write "unknown".
 4. Every value you fill needs evidence: a quote of at most 25 words and the file name.
-   - Copy the quote character by character from the file. Do not reword, shorten inside,
-     join pieces or fix spelling; write line breaks as spaces.
+   - Copy the quote character by character from one passage of the file. Do not reword,
+     shorten inside, join pieces of different places, add words or fix spelling; write line
+     breaks as spaces.
    - The quote must contain the fact itself (for example the material or the value).
    - Give the file name exactly as you received it, without wildcards.
    - If you cannot find such a quote, leave the field null.
-5. Use the header only for the instrument (hardware and software) and scan_mode. Quote one
-   whole key and value line of it, for instance "Control::Software version": "1.0", or a
-   ":KEY:" line with its value line of a text header. A key alone is no evidence.
+5. Use the header for the instrument (hardware and software), scan_mode, and the sample when a
+   header line names it (for instance a comment). Never take the formula from the header.
+   Quote one whole key and value line of it, for instance "Control::Software version": "1.0",
+   or a ":KEY:" line with its value line of a text header. A key alone is no evidence.
 6. Prefer facts about THIS raw file (identifier_experiment in base_eln.txt). Use the readme and
    the header to find which figure and which measurement it belongs to, then use only that part
    of the paper. Do not add facts from other figures or other raw files.
+   Files listed earlier in raw_file.txt (the raw file's own folder) describe this raw file
+   better than the later ones, which describe the whole dataset.
 7. scan_mode: see TECHNIQUE.
 8. Sample.Sample_component.chemical_formula: the formula as the source writes it, without spaces.
+   - Only a formula written in a source. Never work one out from a name, an abbreviation
+     (such as a molecule's short name) or your own knowledge; leave it null.
    - Element symbols with their counts; a count of 1 is left out. Groups in parentheses or
      brackets with a count, and a hydrate dot, are allowed. Do not reorder the elements.
-   - No phase, surface or structure marks; put those in the description.
+   - No phase, surface or structure marks; put those in the name. For 2H-MoS2 the formula is
+     MoS2 and the name keeps 2H-MoS2.
+   - Never a single element taken from a longer word or a label (for instance the O of
+     "O-intercalated").
    - If the sample has no single formula (a mixture, a protein), leave it null.
    Form: <element><count><element><count>...
    Example: "MoS2"
@@ -118,6 +140,9 @@ RULES
    phase, surface), plus English words for its form (single crystal, thin film, flake, powder).
    - ASCII only: spell Greek letters (alpha-, beta-), no subscripts, no markup.
    - Do not invent a long English chemical name; it may go in the description.
+   - Without a formula, use the name or short name a source gives the sample, for instance
+     PTCDA from a raw file path such as ".../AALS-...-PTCDA-....dat" in raw_file.txt.
+     If no source names the sample, leave the name null.
    Form: <phase>-<formula>(<surface>) <form>
    Example: "2H-MoS2(001) flake"
 10. experiment_description: 1 to 5 sentences: what was measured in this raw file and why.
