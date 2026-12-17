@@ -6,21 +6,35 @@
     <expand macro="xrefs"/>
     <expand macro="requirements"/>
     <version_command>tgsgapcloser --version</version_command>
-    <command detect_errors="exit_code"><![CDATA[
-        THREADS=\${GALAXY_SLOTS:-16} &&
+    <command detect_errors="aggressive"><![CDATA[
+        #if len($scaff) == 1:
+            ln -s '${scaff[0]}' scaff.fasta &&
+        #else:
+            cat
+            #for $s in $scaff:
+                '$s'
+            #end for
+            > scaff.fasta &&
+        #end if
+        ## Symlink reads with a .fasta extension because racon >= 1.5 rejects Galaxy's .dat extension
+        #if len($reads) == 1:
+            ln -s '${reads[0]}' reads.fasta &&
+        #else:
+            cat
+            #for $r in $reads:
+                '$r'
+            #end for
+            > reads.fasta &&
+        #end if
         #if $error_conditional.error_options == 'pilon'
             PILON=\$(which pilon) &&
             PILON_JAR=\$(readlink -f \$PILON).jar &&
-            ## Upstream tgsgapcloser strips the unit suffix from --pilon_mem, divides by --thread,
-            ## and appends 'G' for samtools sort -m. Pass G units and cap THREADS <= MEM_GB
-            ## so samtools >= 1.25 neither receives M-as-G values nor 0G.
+            ## Upstream tgsgapcloser strips the unit suffix from --pilon_mem and expects G units.
             MEM_GB=\$(( \${GALAXY_MEMORY_MB:-4096} / 1024 )) &&
-            if [ "\$MEM_GB" -lt 1 ]; then MEM_GB=1; fi &&
-            if [ "\$THREADS" -gt "\$MEM_GB" ]; then THREADS="\$MEM_GB"; fi &&
         #end if
         tgsgapcloser
-        --scaff $scaff
-        --reads $reads
+        --scaff scaff.fasta
+        --reads reads.fasta
         --output output
         #if $error_conditional.error_options == 'pilon'
             --pilon \$PILON_JAR
@@ -43,7 +57,7 @@
         #end if
         --chunk $chunk
         $g_check
-        --thread \$THREADS
+        --thread \${GALAXY_SLOTS:-1}
     ]]></command>
     <inputs>
         <param argument="--scaff" type="data" format="fasta" multiple="true" label="Scaffold file"/>
@@ -56,10 +70,10 @@
             </param>
             <when value="ne"/>
             <when value="racon">
-                <param argument="--r_round" type="integer" min="0" max="10" value="1" label="Number of Racon error-correction rounds" help="Although multiple rounds of racon can increase the quality of an assembly there are indications that it also                          fragments the assembly and may decrease quality by removing structural variants and SNPs. Published assembly workflows                          differ in the number of rounds but rarely apply more than 4 rounds of racon"/>
+                <param argument="--r_round" type="integer" min="0" max="10" value="1" label="Number of Racon error-correction rounds" help="Although multiple rounds of racon can increase the quality of an assembly there are indications that it also fragments the assembly and may decrease quality by removing structural variants and SNPs. Published assembly workflows differ in the number of rounds but rarely apply more than 4 rounds of racon"/>
             </when>
             <when value="pilon">
-                <param argument="--ngs" type="data" format="fastq,fastq.gz" label="Illumina reads" help="Pilon can utilize Illumina short reads mapped to the draft assembly to                          improve the local accuracy of the sequence by correcting sequence errors,                          fixing misassemblies, and filling gaps"/>
+                <param argument="--ngs" type="data" format="fastq,fastq.gz" label="Illumina reads" help="Pilon can utilize Illumina short reads mapped to the draft assembly to improve the local accuracy of the sequence by correcting sequence errors, fixing misassemblies, and filling gaps"/>
                 <param argument="--p_round" type="integer" min="0" max="10" value="3" label="Number of Pilon error-correction rounds"/>
             </when>
         </conditional>
@@ -80,7 +94,7 @@
         <param argument="--minmap_arg" type="text" optional="true" label="Custom minimap2 arguments" help="Override default minimap2 alignment preset (e.g. '-x asm20' for PacBio HiFi reads). Defaults to '-x ava-ont' for ONT or '-x ava-pb' for PacBio."/>
         <param argument="--chunk" type="integer" min="0" max="20" value="3" label="Chunks for error correction" help="Split candidates into # of chunks to separately correct errors"/>
         <param argument="--g_check" type="boolean" truevalue="--g_check" falsevalue="" label="Gap-size diff check"/>
-        <param name="output_options" type="select" multiple="true" optional="true" display="checkboxes" label="Output files">
+        <param name="output_options" type="select" multiple="true" optional="true" label="Output files">
             <option value="log_file">General log file</option>
             <option value="gapfill_log">Gapfill log file</option>
         </param>
@@ -218,65 +232,48 @@
             </output>
         </test>
     </tests>
-    <help><![CDATA[
-
-.. class:: infomark
-
+    <help format="markdown"><![CDATA[
 **Purpose**
 
-TGS-GapCloser is a gap-closing software tool that uses error-prone long reads generated by third-generation-sequence techniques (Pacbio,
-Oxford Nanopore, etc.) or preassembled contigs to fill N-gap in the genome assembly. This tool can close gaps in large genome assemblies
-using raw long reads quickly and cost-effectively. The final assemblies generated by TGS-GapCloser have improved contiguity and 
-completeness while maintaining high accuracy.
+TGS-GapCloser is a gap-closing software tool that uses error-prone long reads generated by third-generation-sequence techniques (PacBio, Oxford Nanopore, etc.) or preassembled contigs to fill N-gaps in the genome assembly. This tool can close gaps in large genome assemblies using raw long reads quickly and cost-effectively. The final assemblies generated by TGS-GapCloser have improved contiguity and completeness while maintaining high accuracy.
 
-----
-
-.. class:: infomark
+-----
 
 **Quick usage**
 
-Input reads can only be in FASTA format. Both raw reads and pre-error-corrected reads are acceptable as input. If only raw long reads are 
-provided, it polishes raw TGS reads by calling Racon.If additional NGS short reads are available, it polishes raw TGS reads by calling Pilon.
+Input reads can only be in FASTA format. Both raw reads and pre-error-corrected reads are acceptable as input. If only raw long reads are provided, it polishes raw TGS reads by calling Racon. If additional NGS short reads are available, it polishes raw TGS reads by calling Pilon.
 
-----
-
-.. class:: infomark
+-----
 
 **Gap fill details**
 
-
-Format of a detailed information of gap fill report:
+Format of a detailed gap fill report:
 
 - Each scaffold name is followed by its data lines.
 - A data line consists of 3 or 5 columns and describes the source of each segment in the final sequence:
 - Column 1 is the segment's first bp position in the final sequence.
 - Column 2 is the segment's last bp position in the final sequence.
-- Column 3 is the segment's type , 'S' , 'N' or 'F'.
-- 'S' means this segment is a segment of the input sequence and this line includes other two more columns:
+- Column 3 is the segment's type: `S`, `N`, or `F`.
+- `S` means this segment is a segment of the input sequence and this line includes two more columns:
 - Column 4 is the segment's first bp position in the input sequence.
 - Column 5 is the segment's last bp position in the input sequence.
-- 'N' means this segment is a N area.
-- 'F' means this segment is a filled sequence from TGS reads.
+- `N` means this segment is an N area.
+- `F` means this segment is a filled sequence from TGS reads.
 
-----
-
-.. class:: infomark
+-----
 
 **Algorithm and implementation of TGS-GapCloser**
 
 This is a brief description of the TGS-GapCloser algorithm. Please refer to the manuscript for more detailed information.
 
-TGS-GapCloser is coded in the C++ programing language (requires GCC 4.4+). It uses minimap2 to obtain alignments, and Pilon (requires Java runtime 1.7+)
-or Racon (requires GCC 4.8+) to correct candidate fragments. The algorithm automatically identifies gaps and tries to find the best matched long-read 
-fragments to close gaps or merge adjacent scaftigs. To accelerate the gap closure without losing efficiency and accuracy, TGS-GapCloser only selects a 
-limited number of fragmented long reads as candidates for subsequent error correction and competition.
+TGS-GapCloser is coded in C++ (requires GCC 4.4+). It uses minimap2 to obtain alignments, and Pilon (requires Java runtime 1.7+) or Racon (requires GCC 4.8+) to correct candidate fragments. The algorithm automatically identifies gaps and tries to find the best matched long-read fragments to close gaps or merge adjacent scaftigs. To accelerate gap closure without losing efficiency and accuracy, TGS-GapCloser only selects a limited number of fragmented long reads as candidates for subsequent error correction and competition.
 
-TGS-GapCloser can accept as input any type of TGS long reads or other pre-assembled contigs to fill gaps in a draft assembly in the 4 steps :
-	(i) Identification of gap regions in the draft assembly; 
-	(ii) Acquisition of candidates from the alignments of long reads against gaps; 
-	(iii) Base-level error correction of alternative sub-long reads; and 
-	(iv) Gap closure using the error-corrected candidates with the highest score for each gap or linkage of the neighboring scaftigs with overlaps.
+TGS-GapCloser can accept as input any type of TGS long reads or other pre-assembled contigs to fill gaps in a draft assembly in 4 steps:
 
-  ]]></help>
+1. Identification of gap regions in the draft assembly
+2. Acquisition of candidates from the alignments of long reads against gaps
+3. Base-level error correction of alternative sub-long reads
+4. Gap closure using the error-corrected candidates with the highest score for each gap or linkage of neighboring scaftigs with overlaps
+    ]]></help>
     <expand macro="citations"/>
 </tool>
