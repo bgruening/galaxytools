@@ -1,16 +1,17 @@
-<tool id="sylph_profile" name="sylph profile" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="23.0">
+<tool id="sylph_profile" name="sylph profile" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="25.1">
     <description>Profile a metagenome including taxonomic and sequence abundances</description>
     <macros>
         <import>macros.xml</import>
     </macros>
     <expand macro="requirements">
-        <requirement type="package" version="1.2.0">sylph-tax</requirement>
+        <requirement type="package" version="1.9.2">sylph-tax</requirement>
     </expand>
     <required_files>
         <include path="merge_taxonomy.py"/>
     </required_files>
     <command detect_errors="aggressive"><![CDATA[
 #import re
+#from shlex import quote
 ##SYMLINK SYLPH DB
 @DB_SELECTOR@
 ##Single input
@@ -42,41 +43,19 @@
         -t \${GALAXY_SLOTS:-4}
         -d sylph_sketches &&
 
-##Single fasta input
-    #if $database_select.select == 'custom' or $database_select.select == 'cached_and_custom':
-        #if $database_select.type_fasta == 'single_fasta':
-            @SINGLE_INPUT_FASTA@
-##Single fasta group
-        #else if $database_select.type_fasta == 'single_group_fasta':
-            @SINGLE_GROUP_FASTA@
-        #end if
-##SKETCHING_FASTA
-        sylph sketch
-        #if $database_select.type_fasta == 'single_fasta':
-            $input
-        #else if $database_select.type_fasta == 'single_group_fasta':
-            -r $input
-        #end if
-        -t \${GALAXY_SLOTS:-4}
-        -c $compression
-        #if str($database_select.grouped_genomes) == 'Yes':
-            -i
-        #end if
-        -o custom_database &&
-    #end if
+@SKETCH_FASTA@
 
 ##MAIN COMMAND
         sylph profile
         #if str($estimate_unknown) == 'Yes':
             --estimate-unknown
         #end if
-        *.syldb
-        sylph_sketches/*.sylsp
-        #if $min_num_kmers:
-            --min-number-kmers ${min_num_kmers}
-        #end if
+        $estimate_read_counts
+        --min-number-kmers ${min_num_kmers}
         -t \${GALAXY_SLOTS:-4}
         -o '$output_sylph_prof'
+        --databases #echo ' '.join($databases)#
+        -- sylph_sketches/*.sylsp
 
 ##SYLPH-TAX COMMAND
     #if $database_select.select == 'cached'
@@ -88,7 +67,7 @@
         && sylph-tax taxprof
             '$output_sylph_prof'
             -o sylph_taxprof_out/'sylph_tax_out-'
-            --taxonomy-metadata $metadata_files
+            --taxonomy-metadata #echo ' '.join($metadata_files)#
         ## sylph-tax omits negative samples. Keep their columns, including when
         ## there are no taxonomy files to pass to the upstream merge command.
         && python '$__tool_directory__/merge_taxonomy.py'
@@ -137,6 +116,7 @@
         </conditional>
         <param name="min_num_kmers" type="integer" min="1" value="50" label="Minimum number of k-mers for Sylph to output a result." help="States the minimum number of k-mers needed for sylph to output a result.This is (approximately) the contig length divided by -c. With default settings, --min-number-kmers 10 can work with contigs ~2500 bp. For smaller contigs, consider -c 100."/>
         <param name="estimate_unknown" type="boolean" checked="false" label="Estimating percentage of unknown reads in database" truevalue="Yes" falsevalue="No" help="Estimate the percentage of your reads that are present at the species level (--estimate-unknown)"/>
+        <param argument="--estimate-read-counts" type="boolean" checked="false" truevalue="--estimate-read-counts" falsevalue="" label="Estimate read counts" help="Report approximate read counts in Sequence_abundance. Implies --estimate-unknown."/>
         <conditional name="database_select">
             <param name="select" type="select" label="Choose the source for databases and metadata">
                 <option value="cached">Cached data</option>
@@ -144,11 +124,8 @@
                 <option value="cached_and_custom">Cached and custom databases</option>
             </param>
             <when value="cached">
-                <param label="Select a sylph database" name="sylph_database" type="select" multiple="true">
-                    <options from_data_table="sylph_databases">
-                        <filter type="static_value" value="1" column="version"/>
-                        <validator message="No Sylph databases are available" type="no_options"/>
-                    </options>
+                <param label="Select a sylph database" name="sylph_database" type="select" multiple="true" help="For matching taxonomy, choose indexes from a single GTDB release.">
+                    <expand macro="database_options"/>
                 </param>
                 <param label="sylph-tax metadata files" name="sylph_tax_metadata" type="select">
                     <options from_data_table="sylph_tax_database">
@@ -392,6 +369,27 @@
                 <expand macro="element_assert" name="sylph_tax_out-single_1.fastq.gz.sylphmpa" text="d__Bacteria|p__Proteobacteria"/>
             </output_collection>
         </test>
+        <test expect_num_outputs="3">
+            <conditional name="database_select">
+                <param name="select" value="cached"/>
+                <param name="sylph_database" value="sylph db"/>
+                <param name="column" value="ANI"/>
+            </conditional>
+            <conditional name="sketch_reads">
+                <param name="type_reads" value="single_fastq"/>
+                <param name="input" value="single_1.fastq.gz" ftype="fastq"/>
+            </conditional>
+            <param name="estimate_read_counts" value="true"/>
+            <output name="output_sylph_prof" ftype="tabular">
+                <assert_contents>
+                    <has_n_lines n="2"/>
+                    <has_text text="True_cov"/>
+                    <has_line_matching expression="(?:[^\t]*\t){3}977\.0000\t.*"/>
+                </assert_contents>
+            </output>
+            <output name="sylph_merge_tax_out" value="output_tax-merge_7.tsv" ftype="tabular"/>
+            <output_collection name="sylphmpa_files" type="list" count="1"/>
+        </test>
     </tests>
     <help format="markdown"><![CDATA[
 # What is sylph?
@@ -418,7 +416,7 @@ Sylph profile outputs a TSV (tab-separated values) file. Each row is one genome 
 - **Sample_file**: the filename of the reads/sample.
 - **Genome_file**: the filename of the detected genome.
 - **Taxonomic_abundance**: normalized taxonomic abundance as a percentage. Coverage-normalized - same as MetaPhlAn abundance.
-- **Sequence_abundance**: normalized sequence abundance as a percentage. The "number of reads" assigned to each genome - same as Kraken abundance.
+- **Sequence_abundance**: normalized sequence abundance as a percentage, or approximate read counts when `--estimate-read-counts` is enabled.
 - **Adjusted_ANI**: adjusted containment ANI estimate.
     - If coverage adjustment is possible (cov is < 3x cov): returns coverage-adjusted ANI
     - If coverage is too low/high: returns Naive_ANI (see below)
