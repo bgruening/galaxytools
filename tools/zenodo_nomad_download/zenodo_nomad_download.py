@@ -111,16 +111,20 @@ def is_complementary(row):
     return row["role"] != "raw" and row["reason"] != "ignore_pattern"
 
 
-def unsafe_member(info):
-    """True for absolute paths, `..`, drive letters and symbolic links ("zip slip")."""
-    name = info.filename.replace("\\", "/")
-    is_symlink = (info.external_attr >> 16) & 0o170000 == 0o120000
+def unsafe_path(name):
+    """True for absolute paths, `..` and drive letters: the path may leave its folder."""
+    name = name.replace("\\", "/")
     return (
         name.startswith("/")
         or re.match(r"^[A-Za-z]:", name) is not None
         or ".." in PurePosixPath(name).parts
-        or is_symlink
     )
+
+
+def unsafe_member(info):
+    """True for unsafe paths and symbolic links ("zip slip")."""
+    is_symlink = (info.external_attr >> 16) & 0o170000 == 0o120000
+    return unsafe_path(info.filename) or is_symlink
 
 
 def check_archive(archive, max_uncompressed_bytes):
@@ -163,6 +167,10 @@ def extract(archive, target, max_uncompressed_bytes):
 def fetch(record_id, entry, prefetched, download_dir, zenodo_get):
     """Local path of a listed file and the failure reason (or None)."""
     key = entry["key"]
+    # The key becomes a path below; it must not name a file outside the download folder.
+    if unsafe_path(key):
+        logger.warning("Unsafe file key in record %s: %r", record_id, key)
+        return None, "unsafe_path"
     path = prefetched.get(safe_name(key))
     if path is None:
         out = download_dir / record_id
@@ -445,6 +453,10 @@ def main():
     work_list = json.loads(Path(args.work_list).read_text(encoding="utf-8"))
     if work_list.get("schema_version") != SUPPORTED_SCHEMA_VERSION:
         sys.exit(f"Unsupported work list schema_version: {work_list.get('schema_version')!r}")
+    for record in work_list.get("records", []):
+        # Used as a folder name.
+        if not re.fullmatch(r"[0-9]+", record["record_id"]):
+            sys.exit(f"Invalid record_id in the work list: {record['record_id']!r}")
 
     prefetched = {}
     if args.prefetched_dir and Path(args.prefetched_dir).is_dir():
