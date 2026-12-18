@@ -1,0 +1,240 @@
+<tool id="bedscout_score" name="bedscout score" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>Compute pairwise or combination overlap/enrichment scores and heatmaps across BED sets</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="requirements"/>
+    <expand macro="version_command"/>
+    <command detect_errors="aggressive"><![CDATA[
+Rscript '${__tool_directory__}/bedscout_cli.R' score
+    --analysis '$comparison_type.analysis'
+    --manifest '$inputs_manifest'
+    --metric '$metric_cond.metric'
+    #if $metric_cond.metric == 'fc_enrichment':
+        --genome-size $metric_cond.genome_size
+    #elif $metric_cond.metric == 'loci_overlap':
+        --minoverlap $metric_cond.minoverlap
+    #end if
+    $ignore_strand
+    --out-table '$out_scores'
+    --plot-format '$plot_format'
+    #if $plot_format != 'none':
+        --out-plot '$out_plot'
+    #end if
+    ]]></command>
+    <configfiles>
+        <configfile name="inputs_manifest"><![CDATA[
+#if $comparison_type.analysis == 'pairwise':
+    #if $comparison_type.set1_source.source_type == 'bed_list':
+        #for $i, $item in enumerate($comparison_type.set1_source.beds):
+            #set $lbl = str($item.label).strip() if str($item.label).strip() else str($item.bed_file.element_identifier)
+            #set $clean_lbl = $lbl.replace('\t', ' ').replace('\n', ' ')
+set1	bed	$item.bed_file	$clean_lbl
+        #end for
+    #else:
+set1	split_bed	$comparison_type.set1_source.named_bed_file	split
+    #end if
+    #if $comparison_type.set2_source.source_type == 'bed_list':
+        #for $i, $item in enumerate($comparison_type.set2_source.beds):
+            #set $lbl = str($item.label).strip() if str($item.label).strip() else str($item.bed_file.element_identifier)
+            #set $clean_lbl = $lbl.replace('\t', ' ').replace('\n', ' ')
+set2	bed	$item.bed_file	$clean_lbl
+        #end for
+    #else:
+set2	split_bed	$comparison_type.set2_source.named_bed_file	split
+    #end if
+#else:
+    #if $comparison_type.set_source.source_type == 'bed_list':
+        #for $i, $item in enumerate($comparison_type.set_source.beds):
+            #set $lbl = str($item.label).strip() if str($item.label).strip() else str($item.bed_file.element_identifier)
+            #set $clean_lbl = $lbl.replace('\t', ' ').replace('\n', ' ')
+set1	bed	$item.bed_file	$clean_lbl
+        #end for
+    #else:
+set1	split_bed	$comparison_type.set_source.named_bed_file	split
+    #end if
+#end if
+        ]]></configfile>
+    </configfiles>
+    <inputs>
+        <conditional name="comparison_type">
+            <param argument="--analysis" type="select" label="Comparison type">
+                <option value="pairwise" selected="true">Pairwise comparison between two BED sets</option>
+                <option value="combinations">All unique combinations within a single BED set</option>
+            </param>
+            <when value="pairwise">
+                <conditional name="set1_source">
+                    <param name="source_type" type="select" label="First BED set source">
+                        <option value="bed_list" selected="true">Multiple BED datasets</option>
+                        <option value="named_bed">Single named BED file (split by name column)</option>
+                    </param>
+                    <when value="bed_list">
+                        <repeat name="beds" title="BED dataset" min="1" default="1">
+                            <param name="bed_file" type="data" format="bed" label="BED file"/>
+                            <param name="label" type="text" value="" label="Label" help="Optional label for this BED set. Defaults to the dataset name."/>
+                        </repeat>
+                    </when>
+                    <when value="named_bed">
+                        <param name="named_bed_file" type="data" format="bed" label="Named BED file" help="BED file whose records will be grouped into separate sets by the BED name column (column 4)."/>
+                    </when>
+                </conditional>
+                <conditional name="set2_source">
+                    <param name="source_type" type="select" label="Second BED set source">
+                        <option value="named_bed" selected="true">Single named BED file (split by name column)</option>
+                        <option value="bed_list">Multiple BED datasets</option>
+                    </param>
+                    <when value="bed_list">
+                        <repeat name="beds" title="BED dataset" min="1" default="1">
+                            <param name="bed_file" type="data" format="bed" label="BED file"/>
+                            <param name="label" type="text" value="" label="Label" help="Optional label for this BED set. Defaults to the dataset name."/>
+                        </repeat>
+                    </when>
+                    <when value="named_bed">
+                        <param name="named_bed_file" type="data" format="bed" label="Named BED file" help="BED file whose records will be grouped into separate sets by the BED name column (column 4)."/>
+                    </when>
+                </conditional>
+            </when>
+            <when value="combinations">
+                <conditional name="set_source">
+                    <param name="source_type" type="select" label="BED set source">
+                        <option value="bed_list" selected="true">Multiple BED datasets (at least 2)</option>
+                        <option value="named_bed">Single named BED file (split by name column)</option>
+                    </param>
+                    <when value="bed_list">
+                        <repeat name="beds" title="BED dataset" min="2" default="2">
+                            <param name="bed_file" type="data" format="bed" label="BED file"/>
+                            <param name="label" type="text" value="" label="Label" help="Optional label for this BED set. Defaults to the dataset name."/>
+                        </repeat>
+                    </when>
+                    <when value="named_bed">
+                        <param name="named_bed_file" type="data" format="bed" label="Named BED file" help="BED file whose records will be grouped into separate sets by the BED name column (column 4)."/>
+                    </when>
+                </conditional>
+            </when>
+        </conditional>
+        <conditional name="metric_cond">
+            <param argument="--metric" type="select" label="Scoring metric">
+                <option value="fc_enrichment" selected="true">Fold-change enrichment (ChromHMM style)</option>
+                <option value="jaccard_index">Jaccard index (bp intersection / bp union)</option>
+                <option value="total_bp_overlap">Total base-pair overlap</option>
+                <option value="loci_overlap">Loci overlap count (non-commutative)</option>
+            </param>
+            <when value="fc_enrichment">
+                <param argument="--genome-size" type="integer" value="" min="1" label="Effective genome size (bp)" help="Total effective genome size in base pairs used as background for fold-change enrichment."/>
+            </when>
+            <when value="jaccard_index"/>
+            <when value="total_bp_overlap"/>
+            <when value="loci_overlap">
+                <param argument="--minoverlap" type="integer" value="1" min="1" label="Minimum overlap (bp)" help="Minimum number of overlapping base pairs required to count a locus overlap."/>
+            </when>
+        </conditional>
+        <expand macro="ignore_strand_param"/>
+        <expand macro="plot_format_param"/>
+    </inputs>
+    <outputs>
+        <data name="out_scores" format="tabular"/>
+        <expand macro="plot_output" label="heatmap"/>
+    </outputs>
+    <tests>
+        <test expect_num_outputs="2">
+            <conditional name="comparison_type">
+                <param name="analysis" value="pairwise"/>
+                <conditional name="set1_source">
+                    <param name="source_type" value="bed_list"/>
+                    <repeat name="beds">
+                        <param name="bed_file" value="peaks_up.bed" ftype="bed"/>
+                        <param name="label" value="up"/>
+                    </repeat>
+                    <repeat name="beds">
+                        <param name="bed_file" value="peaks_down.bed" ftype="bed"/>
+                        <param name="label" value="down"/>
+                    </repeat>
+                </conditional>
+                <conditional name="set2_source">
+                    <param name="source_type" value="named_bed"/>
+                    <param name="named_bed_file" value="segments.bed" ftype="bed"/>
+                </conditional>
+            </conditional>
+            <conditional name="metric_cond">
+                <param name="metric" value="fc_enrichment"/>
+                <param name="genome_size" value="200000"/>
+            </conditional>
+            <param name="ignore_strand" value="true"/>
+            <param name="plot_format" value="png"/>
+            <output name="out_scores" ftype="tabular">
+                <assert_contents>
+                    <has_n_lines n="13"/>
+                    <has_n_columns n="3"/>
+                    <has_text text="gr1&#9;gr2&#9;enrichment"/>
+                    <has_text text="down&#9;Type_D&#9;142.89"/>
+                    <has_text text="Type_F"/>
+                </assert_contents>
+            </output>
+            <output name="out_plot" ftype="png">
+                <assert_contents>
+                    <has_size min="10000"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="1">
+            <conditional name="comparison_type">
+                <param name="analysis" value="combinations"/>
+                <conditional name="set_source">
+                    <param name="source_type" value="bed_list"/>
+                    <repeat name="beds">
+                        <param name="bed_file" value="peaks_up.bed" ftype="bed"/>
+                        <param name="label" value="up"/>
+                    </repeat>
+                    <repeat name="beds">
+                        <param name="bed_file" value="peaks_down.bed" ftype="bed"/>
+                        <param name="label" value="down"/>
+                    </repeat>
+                    <repeat name="beds">
+                        <param name="bed_file" value="peaks_unchanged.bed" ftype="bed"/>
+                        <param name="label" value="unchanged"/>
+                    </repeat>
+                </conditional>
+            </conditional>
+            <conditional name="metric_cond">
+                <param name="metric" value="jaccard_index"/>
+            </conditional>
+            <param name="ignore_strand" value="true"/>
+            <param name="plot_format" value="none"/>
+            <output name="out_scores" ftype="tabular">
+                <assert_contents>
+                    <has_n_lines n="4"/>
+                    <has_n_columns n="3"/>
+                    <has_text text="gr1&#9;gr2&#9;score"/>
+                    <has_text text="up&#9;down&#9;0.062"/>
+                    <has_text text="up&#9;unchanged&#9;0.005"/>
+                    <has_text text="down&#9;unchanged&#9;0.001"/>
+                </assert_contents>
+            </output>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+**What it does**
+
+`bedscout score` calculates overlap and enrichment metrics across BED interval sets and optionally renders a viridis tile heatmap:
+
+- **Pairwise mode**: Evaluates every pair between two lists of BED sets (`pairwise_score` / `pairwise_enrichment`). Either or both inputs can be provided as multiple BED files or as a single categorized BED file split by its `name` column (`import_named_bed_into_list`).
+- **Combinations mode**: Evaluates all unique non-redundant pairs within a single list of BED sets (`combinations_score` / `combinations_enrichment`).
+
+-----
+
+**Scoring metrics**
+
+- **Fold-change enrichment** (`fc_enrichment`): ChromHMM-style enrichment `(overlap_bp / total_bp_set2) / (total_bp_set1 / genome_size)`.
+- **Jaccard index** (`jaccard_index`): Base-pair intersection divided by base-pair union.
+- **Total base-pair overlap** (`total_bp_overlap`): Total overlapping base pairs between two sets.
+- **Loci overlap count** (`loci_overlap`): Non-commutative count of intervals in the first set overlapping intervals in the second set by at least `--minoverlap` bp.
+
+-----
+
+**Outputs**
+
+- **Scores table (tabular)**: Long-format table with columns `gr1`, `gr2`, and `enrichment` (for fold-change enrichment) or `score` (for other metrics).
+- **Heatmap (PNG/PDF/SVG, optional)**: Viridis tile heatmap generated via `plot_pairwise_score` or `plot_combinations_score`.
+    ]]></help>
+    <expand macro="citations"/>
+</tool>
