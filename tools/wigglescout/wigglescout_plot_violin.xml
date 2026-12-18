@@ -1,0 +1,125 @@
+<tool id="wigglescout_plot_violin" name="wigglescout plot violin" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>violin plot of genome-wide binned bigWig signal distributions</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="requirements"/>
+    <expand macro="version_command"/>
+    <command detect_errors="aggressive"><![CDATA[
+@PREPARE_BW_INPUTS@
+@PREPARE_SELECTION@
+#set $hl_single_link = ''
+#if $highlight_bed:
+    #set $hl_ext = '.narrowPeak' if $highlight_bed.is_of_type('encodepeak') else '.bed'
+    #set $hl_single_link = 'highlight' + $hl_ext
+    ln -s '${highlight_bed}' '$hl_single_link' &&
+#end if
+Rscript '$__tool_directory__/wigglescout_cli.R'
+    --subcommand 'plot_violin'
+    --config '$params_json'
+    ]]></command>
+    <configfiles>
+        <configfile name="params_json"><![CDATA[{
+    "bw_inputs": [
+#for $i, $item in enumerate($bw_inputs):
+    #set $dlabel = str($item.bw_file.element_identifier)
+    #if $dlabel.endswith('.bw'):
+        #set $dlabel = $dlabel[:-3]
+    #elif $dlabel.endswith('.bigwig') or $dlabel.endswith('.bigWig'):
+        #set $dlabel = $dlabel[:-7]
+    #end if
+    #set $sep = ',' if $i > 0 else ''
+    #set $bg_val = ('bg_' + str($i) + '.bw') if $item.bg_bw_file else ''
+    ${sep}{"bw": "bw_${i}.bw", "bg": "${bg_val}", "label": "${item.label}", "default_label": "${dlabel}"}
+#end for
+    ],
+    "genome": "${genome}",
+    "bin_size": ${bin_size},
+    "per_locus_stat": "${per_locus_stat}",
+    "norm_mode": "${norm_mode}",
+    "scaling": "${scaling}",
+    "remove_top": ${remove_top},
+    "default_na": "#if str($default_na) != 'None'#${default_na}#end if#",
+    "selection": {
+        "mode": "${selection_cond.selection_mode}"
+#if $selection_cond.selection_mode == 'region':
+        ,"region": "${selection_cond.selection_region}"
+#elif $selection_cond.selection_mode == 'bed':
+        ,"bed": "${sel_bed_link}"
+#end if
+    },
+    "highlight_bed": "${hl_single_link}",
+    "minoverlap": ${minoverlap},
+    "highlight_label": "${highlight_label}",
+    "highlight_colors": "${highlight_colors}",
+    "output_format": "${plot_options.output_format}",
+    "width": ${plot_options.width},
+    "height": ${plot_options.height},
+    "dpi": ${plot_options.dpi},
+    "verbose": ${'true' if $plot_options.verbose else 'false'},
+    "output_plot": "${output_plot}"
+}]]></configfile>
+    </configfiles>
+    <inputs>
+        <expand macro="macro_bw_repeat" min="1"/>
+        <expand macro="macro_genome_select"/>
+        <param name="bin_size" type="integer" min="1" value="10000" label="Bin size (bp)" help="Size of genomic windows in base pairs"/>
+        <expand macro="macro_selection"/>
+        <expand macro="macro_per_locus_stat"/>
+        <expand macro="macro_norm_scaling"/>
+        <expand macro="macro_remove_top_and_na"/>
+        <param name="highlight_bed" type="data" format="bed,encodepeak" optional="true" label="Highlight BED / narrowPeak file" help="Optional region set to overlay as jitter points on the violin distributions"/>
+        <param name="minoverlap" type="integer" min="0" value="0" label="Minimum overlap (bp)" help="Minimum base-pair overlap required for highlight overlay"/>
+        <param name="highlight_label" type="text" value="" label="Highlight label" help="Optional label for highlighted points"/>
+        <param name="highlight_colors" type="text" value="" label="Highlight color(s)" help="Optional single color (applied to all tracks) or comma-separated colors (one per bigWig track)"/>
+        <expand macro="macro_plot_options"/>
+    </inputs>
+    <outputs>
+        <expand macro="macro_plot_outputs"/>
+    </outputs>
+    <tests>
+        <test expect_num_outputs="1">
+            <repeat name="bw_inputs">
+                <param name="bw_file" value="sample_H33_ChIP.bw" ftype="bigwig"/>
+                <param name="label" value="H33"/>
+            </repeat>
+            <repeat name="bw_inputs">
+                <param name="bw_file" value="sample_H3K9me3_ChIP.bw" ftype="bigwig"/>
+                <param name="label" value="H3K9me3"/>
+            </repeat>
+            <param name="genome" value="mm9"/>
+            <param name="bin_size" value="25000"/>
+            <conditional name="selection_cond">
+                <param name="selection_mode" value="region"/>
+                <param name="selection_region" value="chr15:102600000-103100000"/>
+            </conditional>
+            <param name="highlight_bed" value="sample_genes_mm9.bed" ftype="bed"/>
+            <param name="highlight_label" value="Genes"/>
+            <param name="highlight_colors" value="black"/>
+            <output name="output_plot" ftype="png">
+                <assert_contents>
+                    <has_image_channels channels="4"/>
+                    <has_image_width width="2100"/>
+                    <has_image_height height="1500"/>
+                    <has_size min="10000"/>
+                </assert_contents>
+            </output>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+**What it does**
+
+Creates violin plots comparing genome-wide binned coverage distributions across multiple bigWig files using `wigglescout::plot_bw_bins_violin()`.
+
+Optionally overlays bins overlapping a BED/narrowPeak file as jittered points and supports background normalization (`fc` or `log2fc`) and global relative scaling.
+
+-----
+
+**Outputs**
+
+A violin plot image in PNG, PDF, or SVG format.
+
+Documentation: https://cnluzon.github.io/wigglescout/
+    ]]></help>
+    <expand macro="citations"/>
+</tool>

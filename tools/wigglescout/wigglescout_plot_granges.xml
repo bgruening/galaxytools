@@ -1,0 +1,181 @@
+<tool id="wigglescout_plot_granges" name="wigglescout plot GRanges" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>visualize precalculated tabular output from wigglescout bw_bins or bw_loci</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="requirements"/>
+    <expand macro="version_command"/>
+    <command detect_errors="aggressive"><![CDATA[
+#set $sel_bed_link = ''
+#if $selection_cond.selection_mode == 'bed':
+    #set $sel_ext = '.narrowPeak' if $selection_cond.selection_bed.is_of_type('encodepeak') else '.bed'
+    #set $sel_bed_link = 'selection' + $sel_ext
+    ln -s '${selection_cond.selection_bed}' '$sel_bed_link' &&
+#end if
+#set $hl_links = []
+#set $hl_single_link = ''
+#if str($plot_type_cond.plot_type) == 'scatter':
+    #for $i, $h in enumerate($plot_type_cond.highlights):
+        #set $hl_ext = '.narrowPeak' if $h.highlight_file.is_of_type('encodepeak') else '.bed'
+        #set $hl_link = 'highlight_' + str($i) + $hl_ext
+        ln -s '${h.highlight_file}' '$hl_link' &&
+        #silent $hl_links.append($hl_link)
+    #end for
+#elif str($plot_type_cond.plot_type) == 'violin':
+    #if $plot_type_cond.highlight_bed:
+        #set $hl_ext = '.narrowPeak' if $plot_type_cond.highlight_bed.is_of_type('encodepeak') else '.bed'
+        #set $hl_single_link = 'highlight' + $hl_ext
+        ln -s '${plot_type_cond.highlight_bed}' '$hl_single_link' &&
+    #end if
+#end if
+Rscript '$__tool_directory__/wigglescout_cli.R'
+    --subcommand 'plot_granges'
+    --config '$params_json'
+    ]]></command>
+    <configfiles>
+        <configfile name="params_json"><![CDATA[{
+    "input_table": "${input_table}",
+    "plot_type": "${plot_type_cond.plot_type}",
+    "remove_top": ${remove_top},
+    "selection": {
+        "mode": "${selection_cond.selection_mode}"
+#if $selection_cond.selection_mode == 'region':
+        ,"region": "${selection_cond.selection_region}"
+#elif $selection_cond.selection_mode == 'bed':
+        ,"bed": "${sel_bed_link}"
+#end if
+    },
+    "output_format": "${plot_options.output_format}",
+    "width": ${plot_options.width},
+    "height": ${plot_options.height},
+    "dpi": ${plot_options.dpi},
+    "verbose": ${'true' if $plot_options.verbose else 'false'},
+    "output_plot": "${output_plot}"
+#if str($plot_type_cond.plot_type) == 'scatter':
+    ,"x_col": "${plot_type_cond.x_col}"
+    ,"y_col": "${plot_type_cond.y_col}"
+    ,"highlights": [
+    #for $i, $h in enumerate($plot_type_cond.highlights):
+        #set $dlabel = str($h.highlight_file.element_identifier)
+        #if $dlabel.endswith('.bed'):
+            #set $dlabel = $dlabel[:-4]
+        #elif $dlabel.endswith('.narrowPeak') or $dlabel.endswith('.encodepeak'):
+            #set $dlabel = $dlabel[:-11]
+        #end if
+        #set $sep = ',' if $i > 0 else ''
+        ${sep}{"bed": "${hl_links[$i]}", "label": "${h.highlight_label}", "default_label": "${dlabel}", "color": "${h.highlight_color}"}
+    #end for
+    ]
+    ,"minoverlap": ${plot_type_cond.minoverlap}
+#elif str($plot_type_cond.plot_type) == 'density':
+    ,"x_col": "${plot_type_cond.x_col}"
+    ,"y_col": "${plot_type_cond.y_col}"
+    ,"plot_binwidth": ${plot_type_cond.plot_binwidth}
+#elif str($plot_type_cond.plot_type) == 'violin':
+    ,"columns": "${plot_type_cond.columns}"
+    ,"highlight_bed": "${hl_single_link}"
+    ,"minoverlap": ${plot_type_cond.minoverlap}
+    ,"highlight_label": "${plot_type_cond.highlight_label}"
+    ,"highlight_colors": "${plot_type_cond.highlight_colors}"
+#end if
+}]]></configfile>
+    </configfiles>
+    <inputs>
+        <param name="input_table" type="data" format="tabular" label="Precalculated coverage table" help="Tabular output produced by wigglescout genome bins (bw_bins) or wigglescout loci coverage (bw_loci without aggregation)"/>
+        <conditional name="plot_type_cond">
+            <param name="plot_type" type="select" label="Plot type">
+                <option value="scatter" selected="true">Scatterplot (plot_gr_scatter)</option>
+                <option value="density">2D density plot (plot_gr_density)</option>
+                <option value="violin">Violin plot (plot_gr_violin)</option>
+            </param>
+            <when value="scatter">
+                <param name="x_col" type="text" value="" label="X-axis column name" help="Exact column name from the input table for the X axis">
+                    <validator type="empty_field"/>
+                </param>
+                <param name="y_col" type="text" value="" label="Y-axis column name" help="Exact column name from the input table for the Y axis">
+                    <validator type="empty_field"/>
+                </param>
+                <expand macro="macro_highlights_repeat"/>
+            </when>
+            <when value="density">
+                <param name="x_col" type="text" value="" label="X-axis column name" help="Exact column name from the input table for the X axis">
+                    <validator type="empty_field"/>
+                </param>
+                <param name="y_col" type="text" value="" label="Y-axis column name" help="Exact column name from the input table for the Y axis">
+                    <validator type="empty_field"/>
+                </param>
+                <param name="plot_binwidth" type="float" min="0.001" value="0.05" label="2D histogram binwidth"/>
+            </when>
+            <when value="violin">
+                <param name="columns" type="text" value="" label="Column names to plot" help="Comma-separated list of sample column names from the input table">
+                    <validator type="empty_field"/>
+                </param>
+                <param name="highlight_bed" type="data" format="bed,encodepeak" optional="true" label="Highlight BED / narrowPeak file"/>
+                <param name="minoverlap" type="integer" min="0" value="0" label="Minimum overlap (bp)"/>
+                <param name="highlight_label" type="text" value="" label="Highlight label"/>
+                <param name="highlight_colors" type="text" value="" label="Highlight color(s)" help="Optional single color or comma-separated colors (one per column)"/>
+            </when>
+        </conditional>
+        <param name="remove_top" type="float" min="0.0" max="0.99" value="0.0" label="Remove top quantile fraction"/>
+        <expand macro="macro_selection"/>
+        <expand macro="macro_plot_options"/>
+    </inputs>
+    <outputs>
+        <expand macro="macro_plot_outputs"/>
+    </outputs>
+    <tests>
+        <test expect_num_outputs="1">
+            <param name="input_table" value="sample_bw_bins.tabular" ftype="tabular"/>
+            <conditional name="plot_type_cond">
+                <param name="plot_type" value="scatter"/>
+                <param name="x_col" value="H33_log2fc"/>
+                <param name="y_col" value="H3K9me3_log2fc"/>
+                <repeat name="highlights">
+                    <param name="highlight_file" value="sample_genes_mm9.bed" ftype="bed"/>
+                    <param name="highlight_label" value="Genes"/>
+                </repeat>
+            </conditional>
+            <output name="output_plot" ftype="png">
+                <assert_contents>
+                    <has_image_channels channels="4"/>
+                    <has_image_width width="2100"/>
+                    <has_image_height height="1500"/>
+                    <has_size min="10000"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="1">
+            <param name="input_table" value="sample_bw_bins.tabular" ftype="tabular"/>
+            <conditional name="plot_type_cond">
+                <param name="plot_type" value="violin"/>
+                <param name="columns" value="H33_log2fc,H3K9me3_log2fc"/>
+            </conditional>
+            <output name="output_plot" ftype="png">
+                <assert_contents>
+                    <has_image_channels channels="4"/>
+                    <has_image_width width="2100"/>
+                    <has_image_height height="1500"/>
+                    <has_size min="10000"/>
+                </assert_contents>
+            </output>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+**What it does**
+
+Plots precalculated genomic bin or locus scores exported by **wigglescout genome bins** or **wigglescout loci coverage** without re-computing coverage from raw bigWig files:
+
+- **Scatterplot (`plot_gr_scatter`)**: Scatterplot of two score columns with optional BED highlight overlays.
+- **2D density plot (`plot_gr_density`)**: 2D histogram of two score columns.
+- **Violin plot (`plot_gr_violin`)**: Distribution violin plots across one or more score columns.
+
+-----
+
+**Outputs**
+
+A plot image in PNG, PDF, or SVG format.
+
+Documentation: https://cnluzon.github.io/wigglescout/
+    ]]></help>
+    <expand macro="citations"/>
+</tool>
