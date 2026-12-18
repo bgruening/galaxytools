@@ -1,0 +1,160 @@
+<tool id="bedscout_annotate" name="bedscout annotate" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>Annotate BED loci with overlapping, nearby, nearest, or Jaccard-imputed features</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="requirements"/>
+    <expand macro="version_command"/>
+    <command detect_errors="aggressive"><![CDATA[
+Rscript '${__tool_directory__}/bedscout_cli.R' annotate
+    --query '$query'
+    --features '$features'
+    --mode '$annotation_mode.mode'
+    --name-field '$name_field'
+    #if $annotation_mode.mode == 'impute':
+        --minoverlap $annotation_mode.minoverlap
+        $annotation_mode.with_ties
+    #elif $annotation_mode.mode == 'overlapping':
+        --minoverlap $annotation_mode.minoverlap
+    #elif $annotation_mode.mode == 'nearby':
+        --distance-cutoff $annotation_mode.distance_cutoff
+    #end if
+    $ignore_strand
+    --out-tabular '$out_tabular'
+    #if $emit_bed:
+        $emit_bed '$out_bed'
+    #end if
+    ]]></command>
+    <inputs>
+        <param argument="--query" type="data" format="bed" label="Query regions (BED)" help="Genomic loci to be annotated."/>
+        <param argument="--features" type="data" format="bed" label="Feature regions (BED)" help="Reference features (e.g., genes or ChromHMM segments) used to annotate query loci."/>
+        <param argument="--name-field" type="text" value="name" label="Feature metadata field" help="Metadata column in the feature BED file containing the feature labels (typically 'name' for BED column 4)."/>
+        <conditional name="annotation_mode">
+            <param argument="--mode" type="select" label="Annotation mode">
+                <option value="impute" selected="true">Impute best overlapping feature (maximize Jaccard index)</option>
+                <option value="overlapping">All overlapping features</option>
+                <option value="nearby">Nearby features within distance cutoff</option>
+                <option value="nearest">Nearest feature (upstream or downstream)</option>
+            </param>
+            <when value="impute">
+                <param argument="--minoverlap" type="integer" value="1" min="1" label="Minimum overlap (bp)" help="Minimum number of overlapping base pairs required to consider a feature match."/>
+                <param argument="--with-ties" type="boolean" truevalue="--with-ties" falsevalue="--no-with-ties" checked="true" label="Keep tied features" help="When multiple features tie for the highest Jaccard score, report all tied labels as a comma-separated list."/>
+            </when>
+            <when value="overlapping">
+                <param argument="--minoverlap" type="integer" value="1" min="1" label="Minimum overlap (bp)" help="Minimum number of overlapping base pairs required to report a feature."/>
+            </when>
+            <when value="nearby">
+                <param argument="--distance-cutoff" type="integer" value="2500" min="0" label="Distance cutoff (bp)" help="Maximum distance in base pairs from a feature to be considered nearby."/>
+            </when>
+            <when value="nearest"/>
+        </conditional>
+        <expand macro="ignore_strand_param"/>
+        <param name="emit_bed" type="boolean" truevalue="--out-bed" falsevalue="" checked="false" label="Also output annotated BED file" help="Write a BED file placing the annotation in the BED name column. Metadata columns such as impute_score and distance are only retained in the tabular output."/>
+    </inputs>
+    <outputs>
+        <data name="out_tabular" format="tabular"/>
+        <data name="out_bed" format="bed" label="${tool.name} BED on ${on_string}">
+            <filter>emit_bed</filter>
+        </data>
+    </outputs>
+    <tests>
+        <test expect_num_outputs="2">
+            <param name="query" value="peaks_up.bed" ftype="bed"/>
+            <param name="features" value="segments.bed" ftype="bed"/>
+            <conditional name="annotation_mode">
+                <param name="mode" value="impute"/>
+                <param name="minoverlap" value="1"/>
+                <param name="with_ties" value="true"/>
+            </conditional>
+            <param name="ignore_strand" value="true"/>
+            <param name="emit_bed" value="true"/>
+            <output name="out_tabular" ftype="tabular">
+                <assert_contents>
+                    <has_n_lines n="11"/>
+                    <has_n_columns n="7"/>
+                    <has_text text="impute_score&#9;annotation"/>
+                    <has_text text="0.1&#9;Type_A"/>
+                    <has_text text="chr1&#9;50301&#9;50350&#9;50&#9;*&#9;NA&#9;NA"/>
+                </assert_contents>
+            </output>
+            <output name="out_bed" ftype="bed">
+                <assert_contents>
+                    <has_n_lines n="10"/>
+                    <has_n_columns n="6"/>
+                    <has_text text="chr1&#9;150&#9;250&#9;Type_A&#9;0&#9;."/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="1">
+            <param name="query" value="peaks_up.bed" ftype="bed"/>
+            <param name="features" value="genes.bed" ftype="bed"/>
+            <conditional name="annotation_mode">
+                <param name="mode" value="nearby"/>
+                <param name="distance_cutoff" value="100"/>
+            </conditional>
+            <param name="ignore_strand" value="false"/>
+            <output name="out_tabular" ftype="tabular">
+                <assert_contents>
+                    <has_n_lines n="11"/>
+                    <has_n_columns n="6"/>
+                    <has_text text="GeneA"/>
+                    <has_text text="GeneB"/>
+                    <has_text text="GeneC"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="1">
+            <param name="query" value="peaks_up.bed" ftype="bed"/>
+            <param name="features" value="genes.bed" ftype="bed"/>
+            <conditional name="annotation_mode">
+                <param name="mode" value="nearest"/>
+            </conditional>
+            <param name="ignore_strand" value="false"/>
+            <output name="out_tabular" ftype="tabular">
+                <assert_contents>
+                    <has_n_lines n="11"/>
+                    <has_n_columns n="7"/>
+                    <has_text text="annotation&#9;distance"/>
+                    <has_text text="GeneB&#9;50"/>
+                    <has_text text="GeneD&#9;9950"/>
+                    <has_text text="GeneE&#9;218"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="1">
+            <param name="query" value="peaks_up.bed" ftype="bed"/>
+            <param name="features" value="segments.bed" ftype="bed"/>
+            <conditional name="annotation_mode">
+                <param name="mode" value="overlapping"/>
+                <param name="minoverlap" value="1"/>
+            </conditional>
+            <param name="ignore_strand" value="true"/>
+            <output name="out_tabular" ftype="tabular">
+                <assert_contents>
+                    <has_n_lines n="11"/>
+                    <has_n_columns n="6"/>
+                    <has_text text="Type_A"/>
+                    <not_has_text text="impute_score"/>
+                </assert_contents>
+            </output>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+**What it does**
+
+`bedscout annotate` annotates a set of query genomic regions (BED) against reference features (BED) using one of four modes:
+
+- **impute** (`impute_feature`): Selects the overlapping feature that maximizes the per-pair Jaccard index (`intersection / union`), which is particularly useful for genomic segmentations such as ChromHMM states. Adds `annotation` and `impute_score` columns.
+- **overlapping** (`annotate_overlapping_features`): Reports all reference features overlapping each query region by at least `--minoverlap` bp as a comma-separated `annotation` column.
+- **nearby** (`annotate_nearby_features`): Reports all reference features within `--distance-cutoff` bp of each query region.
+- **nearest** (`annotate_nearest_features`): Reports the closest upstream or downstream feature and adds a `distance` column.
+
+-----
+
+**Outputs**
+
+- **Tabular**: Full genomic coordinates (`seqnames`, `start`, `end`, `width`, `strand`) along with all metadata columns including `annotation`, and `impute_score` or `distance` when applicable.
+- **BED** (optional): Query intervals with the `annotation` value placed in the BED `name` column.
+    ]]></help>
+    <expand macro="citations"/>
+</tool>
