@@ -627,7 +627,7 @@ def main(
     primary_scoring = options["scoring"]["primary_scoring"]
     options["scoring"] = get_scoring(options["scoring"])
     # TODO make BayesSearchCV support multiple scoring
-    if optimizer == "skopt.BayesSearchCV" and isinstance(options["scoring"], dict):
+    if optimizer is BayesSearchCV and isinstance(options["scoring"], dict):
         options["scoring"] = options["scoring"][primary_scoring]
         warnings.warn(
             "BayesSearchCV doesn't support multiple scorings! Primary scoring is used."

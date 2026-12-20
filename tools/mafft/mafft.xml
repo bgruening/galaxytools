@@ -8,8 +8,20 @@
     <expand macro="requirements" />
     <version_command>mafft --version</version_command>
     <command detect_errors="exit_code"><![CDATA[
+  #import re
   ## Concatenate all input datasets no matter how they were provided
   bash inputs.sh &&
+
+  ## MAFFT needs at least 2 sequences in each seed alignment and otherwise
+  ## fails with an obscure "At least 2 sequences should be input!" message.
+  #if $seed
+    #for $s in $seed:
+      #if $s.metadata.sequences is not None and int($s.metadata.sequences) < 2
+        echo "Seed alignment $re.sub('[^A-Za-z0-9_.-]', '_', str($s.element_identifier)) has $s.metadata.sequences sequence(s), but MAFFT needs at least 2 sequences in each seed alignment." >&2 &&
+        exit 1 &&
+      #end if
+    #end for
+  #end if
 
   ## Count total number of sequences across input datasets
   ## Can't do this on the concatenated input data prepared above because it's
@@ -226,7 +238,7 @@ cat $dataset >> input.fa
                 <expand macro="misc_scoring_scheme" />
             </when>
         </conditional>
-        <param argument="--seed" type="data" format="fasta" optional="true" multiple="true" label="Use a seed alignment?" help="The --seed option can be used for adding unaligned sequences into a highly reliable alignment (seed) consisting of a small number of sequences.  In this option, the aligned letters in the seed alignment are preserved but gaps are not necessarily preserved.  If the given alignment (including the gap pattern) has to be completely preserved, use mafft-add."/>
+        <param argument="--seed" type="data" format="fasta" optional="true" multiple="true" label="Use a seed alignment?" help="The --seed option can be used for adding unaligned sequences into a highly reliable alignment (seed) consisting of a small number of sequences. Each seed alignment must contain at least 2 sequences.  In this option, the aligned letters in the seed alignment are preserved but gaps are not necessarily preserved.  If the given alignment (including the gap pattern) has to be completely preserved, use mafft-add."/>
         <param argument="--anysymbol" type="boolean" truevalue="--anysymbol" falsevalue="" checked="False" label="Support unusual characters?" help="e.g., U as selenocysteine in protein sequence; i as inosine in nucleotide sequence" />
         <conditional name="flavour">
             <param name="type" type="select" label="MAFFT flavour" help="Run mafft with pre-defined input parameters. Specification of these parameters can be found in the help section. With 'Auto', the tool automatically selects an appropriate strategy from L-INS-i, FFT-NS-i and FFT-NS-2, according to data size from few to many respectively. Default setting: FFT-NS-2.">
@@ -327,8 +339,7 @@ cat $dataset >> input.fa
         </conditional>
         <param argument="--reorder" type="boolean" truevalue="--reorder" falsevalue="" checked="False" label="Reorder output?" help="Default order is input order." />
         <param argument="--treeout" type="boolean" truevalue="--treeout" falsevalue="" checked="False" label="Keep alignment tree as output?" />
-        <param name="preservecase"
-               argument="--preservecase"
+        <param argument="--preservecase"
                type="boolean"
                truevalue="--preservecase"
                falsevalue=""
@@ -517,6 +528,26 @@ cat $dataset >> input.fa
             </conditional>
             <param name="seed" value="seed.aln,seed2.aln"/>
             <output name="outputAlignment" ftype="fasta" file="mafft_seed_out.aln"/>
+            <!-- mafft calls `file` on each seed to reject UTF-16/32 input -->
+            <assert_stderr>
+                <not_has_text text="file: command not found"/>
+            </assert_stderr>
+        </test>
+        <!-- a seed alignment needs at least 2 sequences -->
+        <test expect_failure="true" expect_exit_code="1">
+            <conditional name="input">
+                <param name="mapping" value="implicit"/>
+                <repeat name="batches">
+                    <param name="inputs" value="sample_amino.fa"/>
+                </repeat>
+            </conditional>
+            <conditional name="flavour">
+                <param name="type" value="mafft-fftns"/>
+            </conditional>
+            <param name="seed" value="seed.aln,seed_single.aln"/>
+            <assert_stderr>
+                <has_text text="Seed alignment seed_single.aln has 1 sequence(s), but MAFFT needs at least 2 sequences in each seed alignment."/>
+            </assert_stderr>
         </test>
     </tests>
     <help><![CDATA[
