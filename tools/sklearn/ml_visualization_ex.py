@@ -10,7 +10,16 @@ import pandas as pd
 import plotly
 import plotly.graph_objs as go
 from galaxy_ml.model_persist import load_model_from_h5
-from galaxy_ml.utils import read_columns, SafeEval
+from galaxy_ml.utils import SafeEval, read_columns
+from mapie.classification import (
+    CrossConformalClassifier,
+    SplitConformalClassifier,
+)
+from mapie.regression import (
+    CrossConformalRegressor,
+    SplitConformalRegressor,
+)
+from sklearn.base import is_classifier, is_regressor
 from sklearn.feature_selection._base import SelectorMixin
 from sklearn.metrics import (
     auc,
@@ -19,7 +28,13 @@ from sklearn.metrics import (
     precision_recall_curve,
     roc_curve,
 )
+from sklearn.model_selection import (
+    KFold,
+    StratifiedKFold,
+    train_test_split,
+)
 from sklearn.pipeline import Pipeline
+from sklearn.utils.validation import check_consistent_length, check_is_fitted
 from tensorflow import keras
 from tensorflow.keras.models import model_from_json
 from tensorflow.keras.utils import plot_model
@@ -303,6 +318,278 @@ def get_dataframe(file_path, plot_selection, header_name, column_name):
     return input_df
 
 
+def load_conformal_pred_data(
+    infile1,
+    infile2,
+    infile_test,
+    infile_y_test=None,
+    calibration_mode="auto",
+    calibration_fraction=0.5,
+    random_state=42,
+):
+    y_test = None
+    if calibration_mode == "auto":
+        X = pd.read_csv(infile_test, sep="\t").to_numpy()
+        y = pd.read_csv(infile_y_test, sep="\t").iloc[:, 0].to_numpy()
+        X_cal, X_test, y_cal, y_test = train_test_split(
+            X,
+            y,
+            train_size=calibration_fraction,
+            random_state=random_state,
+        )
+    else:
+        X_cal = pd.read_csv(infile1, sep="\t").to_numpy()
+        y_cal = pd.read_csv(infile2, sep="\t").iloc[:, 0].to_numpy()
+        X_test = pd.read_csv(infile_test, sep="\t").to_numpy()
+
+        if infile_y_test:
+            y_test = pd.read_csv(infile_y_test, sep="\t").iloc[:, 0].to_numpy()
+
+    check_consistent_length(X_cal, y_cal)
+    check_consistent_length(X_test, y_test)
+    return X_cal, X_test, y_cal, y_test
+
+
+def build_conformal_predictor(
+    estimator,
+    X_cal,
+    y_cal,
+    conformal_method,
+    confidence_level,
+    cv_folds=5,
+    random_state=42,
+):
+    check_is_fitted(estimator)
+    if not (is_classifier(estimator) or is_regressor(estimator)):
+        raise TypeError(
+            f"Unsupported estimator type: {type(estimator).__name__}. "
+            "Expected a classifier or regressor."
+        )
+    classes = None
+    if conformal_method == "cross":
+        if is_regressor(estimator):
+            folds = KFold(n_splits=cv_folds, shuffle=True, random_state=random_state)
+            pred_int = CrossConformalRegressor(
+                estimator=estimator,
+                confidence_level=confidence_level,
+                cv=folds,
+                random_state=random_state,
+            )
+        else:
+            classes = np.unique(y_cal)
+            folds = StratifiedKFold(
+                n_splits=cv_folds, shuffle=True, random_state=random_state
+            )
+            pred_int = CrossConformalClassifier(
+                estimator=estimator,
+                confidence_level=confidence_level,
+                conformity_score="lac",
+                cv=folds,
+                random_state=random_state,
+            )
+        pred_int.fit_conformalize(X_cal, y_cal)
+    else:
+        if is_regressor(estimator):
+            pred_int = SplitConformalRegressor(
+                estimator=estimator,
+                confidence_level=confidence_level,
+                prefit=True,
+            )
+        else:
+            classes = estimator.classes_
+            pred_int = SplitConformalClassifier(
+                estimator=estimator,
+                confidence_level=confidence_level,
+                conformity_score="lac",
+                prefit=True,
+            )
+        pred_int.conformalize(X_cal, y_cal)
+    return pred_int, classes
+
+
+def plot_conf_pred_reg_intervals(
+    pred_int, X_test, fig, title, confidence_level, y_test=None
+):
+    y_pred, y_intervals = pred_int.predict_interval(X_test)
+
+    lower = y_intervals[:, 0, 0]
+    upper = y_intervals[:, 1, 0]
+
+    order = np.argsort(y_pred)
+
+    y_pred = y_pred[order]
+    lower = lower[order]
+    upper = upper[order]
+    if y_test is not None:
+        y_test = y_test[order]
+
+    x = np.arange(len(y_pred))
+
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=upper,
+            mode="lines",
+            line=dict(width=0),
+            name="Upper bound",
+            showlegend=False,
+        )
+    )
+
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=lower,
+            mode="lines",
+            fill="tonexty",
+            fillcolor="rgba(31, 119, 180, 0.2)",
+            line=dict(width=0),
+            name=f"{confidence_level:.0%} Prediction Interval",
+        )
+    )
+
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=y_pred,
+            mode="markers",
+            marker=dict(color="blue", size=5),
+            name="Predicted Values",
+        )
+    )
+
+    mean_width = np.mean(upper - lower)
+    metrics = f"Mean Interval Width: {mean_width:.2f}"
+
+    if y_test is not None:
+        fig.add_trace(
+            go.Scatter(
+                x=x,
+                y=y_test,
+                mode="markers",
+                marker=dict(
+                    color="red",
+                    size=6,
+                    symbol="x",
+                ),
+                name="Actual Values",
+            )
+        )
+
+        coverage = np.mean((y_test >= lower) & (y_test <= upper))
+
+        metrics = f"Empirical Coverage: {coverage:.1%} | " + metrics
+
+    return fig, metrics
+
+
+def plot_conf_pred_class_sets(
+    pred_int, X_test, fig, title, confidence_level, classes, y_test=None
+):
+    y_pred, y_sets = pred_int.predict_set(X_test)
+
+    prediction_sets = y_sets[:, :, 0]
+
+    x = np.arange(len(y_pred))
+
+    fig.add_trace(
+        go.Heatmap(
+            x=x,
+            y=classes.astype(str),
+            z=prediction_sets.T.astype(int),
+            colorscale=[
+                [0, "rgba(230, 230, 230, 1)"],
+                [1, "rgba(31, 119, 180, 0.5)"],
+            ],
+            zmin=0,
+            zmax=1,
+            showscale=False,
+            name="Prediction Sets",
+            hovertemplate=(
+                "Sample: %{x}<br>Class: %{y}<br>Included: %{z}<extra></extra>"
+            ),
+        )
+    )
+
+    fig.add_trace(
+        go.Scatter(
+            x=x,
+            y=y_pred.astype(str),
+            mode="markers",
+            marker=dict(
+                color="blue",
+                size=6,
+            ),
+            name="Predicted Classes",
+        )
+    )
+
+    mean_set_size = np.mean(np.sum(prediction_sets, axis=1))
+
+    metrics = f"Mean Prediction Set Size: {mean_set_size:.2f}"
+
+    if y_test is not None:
+        fig.add_trace(
+            go.Scatter(
+                x=x,
+                y=y_test.astype(str),
+                mode="markers",
+                marker=dict(
+                    color="red",
+                    size=8,
+                    symbol="x",
+                ),
+                name="Actual Classes",
+            )
+        )
+
+        true_class_mask = y_test[:, None] == classes[None, :]
+
+        coverage = np.mean(
+            np.any(
+                prediction_sets & true_class_mask,
+                axis=1,
+            )
+        )
+
+        metrics = f"Empirical Coverage: {coverage:.1%} | " + metrics
+
+    fig.update_yaxes(
+        type="category",
+        categoryorder="array",
+        categoryarray=classes.astype(str).tolist(),
+    )
+
+    return fig, metrics
+
+
+def visualize_conformal_plot(
+    fig, metrics, plot_title, xaxis_title=None, yaxis_title=None
+):
+    plot_title = plot_title or "MAPIE Prediction Intervals"
+    xaxis_title = xaxis_title or "Samples (sorted by prediction)"
+    yaxis_title = yaxis_title or "Predicted / Actual Value"
+    fig.add_annotation(
+        text=metrics,
+        xref="paper",
+        yref="paper",
+        x=0.5,
+        y=1.10,
+        showarrow=False,
+    )
+
+    fig.update_layout(
+        title=plot_title,
+        xaxis_title=xaxis_title,
+        yaxis_title=yaxis_title,
+        hovermode="x unified",
+        template="plotly_white",
+        margin=dict(t=110),
+    )
+
+    return fig
+
+
 def main(
     inputs,
     infile_estimator=None,
@@ -320,6 +607,11 @@ def main(
     predicted_labels=None,
     plot_color=None,
     title=None,
+    infile_test=None,
+    infile_y_test=None,
+    calibration_mode="manual",
+    calibration_fraction=0.5,
+    random_state=42,
 ):
     """
     Parameter
@@ -629,6 +921,68 @@ def main(
         os.rename("output.png", "output")
 
         return 0
+    elif plot_type == "prediction_intervals":
+        selection = params["plotting_selection"]
+        confidence_level = float(selection["confidence_level"])
+        advanced = selection["advanced"]
+        conformal_method = advanced.get("conformal_method", "split")
+        cv_folds = int(advanced.get("cv_folds", 3))
+        _estimator = load_model_from_h5(infile_estimator)
+        X_cal, X_test, y_cal, y_test = load_conformal_pred_data(
+            infile1=infile1,
+            infile2=infile2,
+            infile_test=infile_test,
+            infile_y_test=infile_y_test,
+            calibration_mode=calibration_mode,
+            calibration_fraction=calibration_fraction,
+            random_state=random_state,
+        )
+        pred_int, classes = build_conformal_predictor(
+            estimator=_estimator,
+            X_cal=X_cal,
+            y_cal=y_cal,
+            conformal_method=conformal_method,
+            confidence_level=confidence_level,
+            cv_folds=cv_folds,
+            random_state=random_state,
+        )
+
+        fig = go.Figure()
+        if is_regressor(_estimator):
+            fig, metrics = plot_conf_pred_reg_intervals(
+                pred_int=pred_int,
+                X_test=X_test,
+                fig=fig,
+                title=title,
+                confidence_level=confidence_level,
+                y_test=y_test,
+            )
+        elif is_classifier(_estimator):
+            fig, metrics = plot_conf_pred_class_sets(
+                pred_int=pred_int,
+                X_test=X_test,
+                fig=fig,
+                title=title,
+                confidence_level=confidence_level,
+                classes=classes,
+                y_test=y_test,
+            )
+
+        fig = visualize_conformal_plot(
+            fig=fig,
+            metrics=metrics,
+            plot_title=title,
+        )
+
+        plotly.offline.plot(
+            fig,
+            filename="output.html",
+            auto_open=False,
+        )
+
+        os.rename("output.html", "output")
+
+        return 0
 
     # save pdf file to disk
     # fig.write_image("image.pdf", format='pdf')
@@ -653,6 +1007,27 @@ if __name__ == "__main__":
     aparser.add_argument("-pl", "--predicted_labels", dest="predicted_labels")
     aparser.add_argument("-pc", "--plot_color", dest="plot_color")
     aparser.add_argument("-pt", "--title", dest="title")
+    aparser.add_argument("--infile_test", dest="infile_test")
+    aparser.add_argument(
+        "--calibration_mode",
+        choices=["auto", "manual"],
+        default="manual",
+    )
+    aparser.add_argument(
+        "--calibration_fraction",
+        type=float,
+        default=0.5,
+    )
+    aparser.add_argument(
+        "--random_state",
+        type=int,
+        default=42,
+    )
+    aparser.add_argument(
+        "--infile_y_test",
+        dest="infile_y_test",
+        default=None,
+    )
     args = aparser.parse_args()
 
     main(
@@ -672,4 +1047,9 @@ if __name__ == "__main__":
         predicted_labels=args.predicted_labels,
         plot_color=args.plot_color,
         title=args.title,
+        infile_test=args.infile_test,
+        infile_y_test=args.infile_y_test,
+        calibration_mode=args.calibration_mode,
+        calibration_fraction=args.calibration_fraction,
+        random_state=args.random_state,
     )
