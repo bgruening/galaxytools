@@ -74,14 +74,55 @@ def set_path(eln, dotted, value):
     node[last] = value
 
 
-def add_llm_note(eln, rules):
+# Table of the kept LLM values in the note's description; its rows are (field, value, quote, source).
+NOTE_TABLE = "| ELN field | Value | Quote | Source |\n|---|---|---|---|"
+SOURCE_LABELS = {"header": "raw file header", "record": "Zenodo record metadata", "raw_file": "raw file path"}
+
+
+class BlockText(str):
+    """Text written as a YAML literal block (`|`), so the note's table keeps one row per line."""
+
+
+yaml.SafeDumper.add_representer(
+    BlockText, lambda dumper, text: dumper.represent_scalar("tag:yaml.org,2002:str", text, style="|")
+)
+
+
+def note_source(source):
+    """A source as the note names it: a context file's path in the record, else what it is."""
+    return source["path"] if source["kind"] == "context" else SOURCE_LABELS[source["kind"]]
+
+
+def table_cell(text):
+    """One Markdown table cell: a single line, `|` escaped."""
+    return re.sub(r"\s+", " ", str(text)).strip().replace("|", "\\|")
+
+
+def add_llm_note(eln, rules, bundle, rows):
     """Write the rules' fixed `note` as the ELN's `Note` (the entry's NXnote); True if written.
 
-    Called when an LLM value is kept. Rules without `note` (older plugin versions) add nothing.
+    Its description gets the raw file and a table of `rows`, the kept LLM values. A note that
+    already has the table (from the builder) gets the rows added. Rules without `note` add nothing.
     """
-    if not rules.get("note"):
+    if not rules.get("note") or not rows:
         return False
-    eln["Note"] = dict(rules["note"])
+    lines = "\n".join(
+        "| " + " | ".join(table_cell(cell) for cell in (field.replace(".", "/"), value, quote, source)) + " |"
+        for field, value, quote, source in rows
+    )
+    note = eln.get("Note")
+    if isinstance(note, dict) and NOTE_TABLE in str(note.get("description", "")):
+        note["description"] = BlockText(f"{note['description'].rstrip()}\n{lines}")
+        return True
+    raw = bundle["raw"]
+    where = f"`{raw['path']}`" + (f" in `{raw['archive_key']}`" if raw.get("archive_key") else "")
+    record = f"https://zenodo.org/records/{bundle['record']['record_id']}"
+    note = dict(rules["note"])
+    intro = str(note.get("description", "")).strip()
+    note["description"] = BlockText(
+        f"{intro}\n\nRaw file: {where} of Zenodo record {record}\n\n{NOTE_TABLE}\n{lines}".lstrip()
+    )
+    eln["Note"] = note
     return True
 
 

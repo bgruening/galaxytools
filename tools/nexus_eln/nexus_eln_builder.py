@@ -215,8 +215,13 @@ def build_eln(bundle, technique, rules, header_path, answer_text=None):
         # A list of users: pynxtools-spm writes USER[user_1].
         eln["User"] = [user | {"role": USER_ROLE}]
         sources["User"] = "the harvest's user (work list)"
-    llm_used = any(str(source).startswith("LLM detection") for source in sources.values())
-    llm_note = llm_used and add_llm_note(eln, rules)
+    # Detection values kept from the LLM answer, as rows of the note's table.
+    rows = [
+        (field, eln[field], llm["fields"][key]["quote"], llm["fields"][key]["source"])
+        for field, key in (("experiment_technique", "technique"), ("scan_mode", "scan_mode"))
+        if str(sources.get(field, "")).startswith("LLM detection")
+    ]
+    llm_note = add_llm_note(eln, rules, bundle, rows)
     missing = [field for field in EXPECTED_FIELDS if field not in sources]
     if not technique:
         missing.insert(0, "experiment_technique")

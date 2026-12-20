@@ -29,8 +29,8 @@ The tools hold no domain knowledge. It comes from the pynxtools plugin as input 
 - `nexus_eln_llm_merge` keeps an answer's value only when its quote is in a source file and it passes
   the field's checks. Without an answer the rule ELN is the output. The answer format is in its help.
 - When `nexus_eln_builder` or `nexus_eln_llm_merge` keeps an LLM value, it writes the fixed `note` of
-  the rules as the ELN's `Note`. The converter writes it as the entry's NXnote. Rules without `note`
-  add nothing.
+  the rules as the ELN's `Note`, with the raw file and a table of the kept values (ELN field, value,
+  quote, source). The converter writes it as the entry's NXnote. Rules without `note` add nothing.
 
 `nexus_llm_input` stops if a section is missing or misses a technique, field or allowed value of the
 rules, so the two files stay in step.
