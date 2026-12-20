@@ -53,6 +53,7 @@ hand-written detection answers.
 | builder | `answer_detect_afm.md`, `answer_detect_sts.md` | A found quote wins; a scan mode of another technique is dropped |
 | builder | `answer_detect_no_quote.md` | A quote in no source is dropped; the extension decides |
 | builder | `answer_llm_failed.md` | A failed detection job (`llm_failed`): the extension decides |
+| builder | `bundle_afm_odd_names.json` (hand-written), `answer_detect_afm.md` | A raw file name with spaces and backticks in a zip stays one Markdown line in the note |
 | LLM input | `bundle_17202182.json`, `eln_17202182.yaml`, `T190613_004_header.json` | STM record [17202182](https://zenodo.org/records/17202182) (CC-BY-4.0): header, readme and PDF text |
 | LLM input | `bundle_afm.json`, `eln_afm.yaml`, `afm_header.json` | AFM: readme and header; `scan_mode` left to the LLM |
 | LLM input | `bundle_without_context.json`, `eln_sts.yaml`, `no_header.json` | STS without context or header |

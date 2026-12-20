@@ -98,6 +98,15 @@ def table_cell(text):
     return re.sub(r"\s+", " ", str(text)).strip().replace("|", "\\|")
 
 
+def code_span(text):
+    """One-line Markdown code; a longer fence when the text has backticks (CommonMark code spans:
+    https://spec.commonmark.org/0.31.2/#code-spans)."""
+    text = re.sub(r"\s+", " ", str(text)).strip()
+    fence = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
 def add_llm_note(eln, rules, bundle, rows):
     """Write the rules' fixed `note` as the ELN's `Note` (the entry's NXnote); True if written.
 
@@ -115,7 +124,7 @@ def add_llm_note(eln, rules, bundle, rows):
         note["description"] = BlockText(f"{note['description'].rstrip()}\n{lines}")
         return True
     raw = bundle["raw"]
-    where = f"`{raw['path']}`" + (f" in `{raw['archive_key']}`" if raw.get("archive_key") else "")
+    where = code_span(raw["path"]) + (f" in {code_span(raw['archive_key'])}" if raw.get("archive_key") else "")
     record = f"https://zenodo.org/records/{bundle['record']['record_id']}"
     note = dict(rules["note"])
     intro = str(note.get("description", "")).strip()
