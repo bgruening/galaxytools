@@ -74,6 +74,67 @@ def set_path(eln, dotted, value):
     node[last] = value
 
 
+# Table of the kept LLM values in the note's description; its rows are (field, value, quote, source).
+NOTE_TABLE = "| ELN field | Value | Quote | Source |\n|---|---|---|---|"
+SOURCE_LABELS = {"header": "raw file header", "record": "Zenodo record metadata", "raw_file": "raw file path"}
+
+
+class BlockText(str):
+    """Text written as a YAML literal block (`|`), so the note's table keeps one row per line."""
+
+
+yaml.SafeDumper.add_representer(
+    BlockText, lambda dumper, text: dumper.represent_scalar("tag:yaml.org,2002:str", text, style="|")
+)
+
+
+def note_source(source):
+    """A source as the note names it: a context file's path in the record, else what it is."""
+    return source["path"] if source["kind"] == "context" else SOURCE_LABELS[source["kind"]]
+
+
+def table_cell(text):
+    """One Markdown table cell: a single line, `|` escaped."""
+    return re.sub(r"\s+", " ", str(text)).strip().replace("|", "\\|")
+
+
+def code_span(text):
+    """One-line Markdown code; a longer fence when the text has backticks (CommonMark code spans:
+    https://spec.commonmark.org/0.31.2/#code-spans)."""
+    text = re.sub(r"\s+", " ", str(text)).strip()
+    fence = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def add_llm_note(eln, rules, bundle, rows):
+    """Write the rules' fixed `note` as the ELN's `Note` (the entry's NXnote); True if written.
+
+    Its description gets the raw file and a table of `rows`, the kept LLM values. A note that
+    already has the table (from the builder) gets the rows added. Rules without `note` add nothing.
+    """
+    if not rules.get("note") or not rows:
+        return False
+    lines = "\n".join(
+        "| " + " | ".join(table_cell(cell) for cell in (field.replace(".", "/"), value, quote, source)) + " |"
+        for field, value, quote, source in rows
+    )
+    note = eln.get("Note")
+    if isinstance(note, dict) and NOTE_TABLE in str(note.get("description", "")):
+        note["description"] = BlockText(f"{note['description'].rstrip()}\n{lines}")
+        return True
+    raw = bundle["raw"]
+    where = code_span(raw["path"]) + (f" in {code_span(raw['archive_key'])}" if raw.get("archive_key") else "")
+    record = f"https://zenodo.org/records/{bundle['record']['record_id']}"
+    note = dict(rules["note"])
+    intro = str(note.get("description", "")).strip()
+    note["description"] = BlockText(
+        f"{intro}\n\nRaw file: {where} of Zenodo record {record}\n\n{NOTE_TABLE}\n{lines}".lstrip()
+    )
+    eln["Note"] = note
+    return True
+
+
 def base_eln(eln, rules):
     """The rule ELN with every empty `fill` field and every `replace` field set to null."""
     base = copy.deepcopy(eln)

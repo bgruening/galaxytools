@@ -28,6 +28,9 @@ The tools hold no domain knowledge. It comes from the pynxtools plugin as input 
   with the fields to fill set to `null`.
 - `nexus_eln_llm_merge` keeps an answer's value only when its quote is in a source file and it passes
   the field's checks. Without an answer the rule ELN is the output. The answer format is in its help.
+- When `nexus_eln_builder` or `nexus_eln_llm_merge` keeps an LLM value, it writes the fixed `note` of
+  the rules as the ELN's `Note`, with the raw file and a table of the kept values (ELN field, value,
+  quote, source). The converter writes it as the entry's NXnote. Rules without `note` add nothing.
 
 `nexus_llm_input` stops if a section is missing or misses a technique, field or allowed value of the
 rules, so the two files stay in step.
@@ -50,6 +53,7 @@ hand-written detection answers.
 | builder | `answer_detect_afm.md`, `answer_detect_sts.md` | A found quote wins; a scan mode of another technique is dropped |
 | builder | `answer_detect_no_quote.md` | A quote in no source is dropped; the extension decides |
 | builder | `answer_llm_failed.md` | A failed detection job (`llm_failed`): the extension decides |
+| builder | `bundle_afm_odd_names.json` (hand-written), `answer_detect_afm.md` | A raw file name with spaces and backticks in a zip stays one Markdown line in the note |
 | LLM input | `bundle_17202182.json`, `eln_17202182.yaml`, `T190613_004_header.json` | STM record [17202182](https://zenodo.org/records/17202182) (CC-BY-4.0): header, readme and PDF text |
 | LLM input | `bundle_afm.json`, `eln_afm.yaml`, `afm_header.json` | AFM: readme and header; `scan_mode` left to the LLM |
 | LLM input | `bundle_without_context.json`, `eln_sts.yaml`, `no_header.json` | STS without context or header |

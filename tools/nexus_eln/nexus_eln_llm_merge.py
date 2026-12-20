@@ -22,8 +22,8 @@ from pathlib import Path
 
 import yaml
 from nexus_llm_input import (
-    BASE_ELN_NAME, COMMON, definition_of, eln_instructions, example_values, has_path,
-    INSTRUCTIONS_NAME, OUTPUT, set_path, source_files,
+    add_llm_note, BASE_ELN_NAME, COMMON, definition_of, eln_instructions, example_values, has_path,
+    INSTRUCTIONS_NAME, note_source, OUTPUT, set_path, source_files,
 )
 
 logger = logging.getLogger("nexus_eln_llm_merge")
@@ -214,8 +214,10 @@ def find_quote(item, sources, entry):
             entry["notes"].append("quote found only when spaces are ignored")
     if not found:
         raise Dropped("quote_not_found")
-    if named not in [file_key(source["name"]) for source in found]:
+    named_sources = [source for source in found if file_key(source["name"]) == named]
+    if not named_sources:
         entry["notes"].append(f"quote found in {found[0]['name']}, not in the named file")
+    entry["source"] = note_source((named_sources or found)[0])
     quote_text = norm(HEADER_KEY.sub(" ", quote))
     if not quote_text:
         raise Dropped("header_key_only")
@@ -267,6 +269,7 @@ def merge(rule_eln, answer_text, bundle, header, rules, instructions_path):
         "kept": [],
         "dropped": [],
         "fields": {},
+        "llm_note": False,
     }
     if answer_text is None:
         report["status"] = "no_answer"
@@ -307,6 +310,9 @@ def merge(rule_eln, answer_text, bundle, header, rules, instructions_path):
         set_path(merged, field, value)
         report["fields"][field] = {"status": "kept", **entry}
         report["kept"].append(field)
+    rows = [(field, report["fields"][field]["value"], report["fields"][field]["quote"],
+             report["fields"][field]["source"]) for field in report["kept"]]
+    report["llm_note"] = add_llm_note(merged, rules, bundle, rows)
     return merged, report
 
 
