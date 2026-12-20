@@ -22,7 +22,7 @@ from pathlib import Path
 
 import yaml
 from nexus_llm_input import (
-    BASE_ELN_NAME, COMMON, definition_of, eln_instructions, example_values, has_path,
+    add_llm_note, BASE_ELN_NAME, COMMON, definition_of, eln_instructions, example_values, has_path,
     INSTRUCTIONS_NAME, OUTPUT, set_path, source_files,
 )
 
@@ -267,6 +267,7 @@ def merge(rule_eln, answer_text, bundle, header, rules, instructions_path):
         "kept": [],
         "dropped": [],
         "fields": {},
+        "llm_note": False,
     }
     if answer_text is None:
         report["status"] = "no_answer"
@@ -307,6 +308,8 @@ def merge(rule_eln, answer_text, bundle, header, rules, instructions_path):
         set_path(merged, field, value)
         report["fields"][field] = {"status": "kept", **entry}
         report["kept"].append(field)
+    if report["kept"]:
+        report["llm_note"] = add_llm_note(merged, rules)
     return merged, report
 
 

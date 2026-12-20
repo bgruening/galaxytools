@@ -74,6 +74,17 @@ def set_path(eln, dotted, value):
     node[last] = value
 
 
+def add_llm_note(eln, rules):
+    """Write the rules' fixed `note` as the ELN's `Note` (the entry's NXnote); True if written.
+
+    Called when an LLM value is kept. Rules without `note` (older plugin versions) add nothing.
+    """
+    if not rules.get("note"):
+        return False
+    eln["Note"] = dict(rules["note"])
+    return True
+
+
 def base_eln(eln, rules):
     """The rule ELN with every empty `fill` field and every `replace` field set to null."""
     base = copy.deepcopy(eln)
