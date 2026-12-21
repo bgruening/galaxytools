@@ -45,6 +45,8 @@ Note, GPU processing is only supported for kraken `segment` and `ocr`.
 | File | Source | Modifications | License |
 |---|---|---|---|
 | `input.jpg` | From [`kraken/tests/resources/input.jpg`](https://github.com/mittagessen/kraken/blob/6ccf8d9a1c39d8bdc98d940e9764559c42344095/tests/resources/input.jpg) | None | Apache-2.0 |
+| `fallback_bitonal.jpg` | Synthetic grayscale JPEG for Kraken Segment | Black rectangles aligned to 8×8 JPEG blocks on white to preserve exactly two values | MIT |
+| `fallback_grayscale.jpg` | Derived from `fallback_bitonal.jpg` | Changed one rectangle to gray to introduce a third value | MIT |
 | `input.tiff` | Derived from `input.jpg` | Converted to TIFF | Apache-2.0 |
 | `input_2pages.pdf` | Derived from `input.jpg` and [`arabic.webp`](https://github.com/mittagessen/kraken/blob/37c3016f749d15715e8e17a8747d33f044fcb4b7/tests/resources/arabic.webp) | Grayscaled and combined into a two-page PDF | Apache-2.0 |
 | `input_2pages.tiff` | Derived from `input_2pages.pdf` | Converted into a two-page TIFF | Apache-2.0 |
