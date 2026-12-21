@@ -10,7 +10,7 @@ import pandas as pd
 import plotly
 import plotly.graph_objs as go
 from galaxy_ml.model_persist import load_model_from_h5
-from galaxy_ml.utils import SafeEval, read_columns
+from galaxy_ml.utils import read_columns, SafeEval
 from mapie.classification import (
     CrossConformalClassifier,
     SplitConformalClassifier,
