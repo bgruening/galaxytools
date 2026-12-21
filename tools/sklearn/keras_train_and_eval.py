@@ -163,7 +163,7 @@ def _evaluate_keras_and_sklearn_scores(
         scores = dict(zip(metrics_names, score_results))
 
     if sk_scoring["primary_scoring"] == "default" and not return_predictions:
-        return scores
+        return scores, None, None
 
     generator.reset()
     predictions, y_true = _predict_generator(estimator.model_, generator, steps=steps)

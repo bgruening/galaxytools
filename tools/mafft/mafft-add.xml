@@ -9,21 +9,29 @@
     <command detect_errors="exit_code">
     <![CDATA[
       sh mk_symlinks.sh &&
-      mafft
-      #if $sequences.sequenceType == 'singleseq'
-        $sequences.preservegap input_dir/sequence
-      #elif $sequences.sequenceType == 'frags'
-        --addfragments input_dir/sequence
-      #elif $sequences.sequenceType == 'group'
-        --addprofile input_dir/sequence
-      #end if
-      $keeplength
-      $mapout
-      $reorder
-      input_dir/alignment > '$outputAlignment'
+      #if $sequences.sequenceType == 'singleseq' and $sequences.preservegap == '--seed'
+        ## Use the existing alignment as seed and align the new sequences to it.
+        ## --keeplength and --mapout are not supported with --seed.
+        ## MAFFT prefixes seed sequence names with "_seed_", remove that again.
+        mafft --seed input_dir/alignment $reorder input_dir/sequence > seed_out.fa &&
+        sed 's/^>_seed_/>/' seed_out.fa > '$outputAlignment'
+      #else
+        mafft
+        #if $sequences.sequenceType == 'singleseq'
+          --add input_dir/sequence
+        #elif $sequences.sequenceType == 'frags'
+          --addfragments input_dir/sequence
+        #elif $sequences.sequenceType == 'group'
+          --addprofile input_dir/sequence
+        #end if
+        $keeplength
+        $mapout
+        $reorder
+        input_dir/alignment > '$outputAlignment'
 
-      #if $mapout
-        && mv input_dir/sequence.map '$outputmap'
+        #if $mapout
+          && mv input_dir/sequence.map '$outputmap'
+        #end if
       #end if
     ]]>
   </command>
@@ -44,7 +52,7 @@ ln -s '$inputAlignment' input_dir/alignment
                 <option value="group">An alignment</option>
             </param>
             <when value="singleseq">
-                <param name="preservegap" type="select" label="Preserve the original alignment." help="Keep the given alignment unchanged .If not, the aligned letters in the seed alignment are preserved but gaps are not necessarily preserved.">
+                <param name="preservegap" type="select" label="Preserve the original alignment." help="Keep the given alignment unchanged. If not, the given alignment is used as a seed: its aligned letters are preserved but gaps are not necessarily preserved. Keep alignment length and the correspondence table are not available in that case.">
                     <option value="--add" selected="true">Yes (--add)</option>
                     <option value="--seed">No (--seed)</option>
                 </param>
@@ -52,14 +60,14 @@ ln -s '$inputAlignment' input_dir/alignment
             <when value="frags"/>
             <when value="group"/>
         </conditional>
-        <param argument="--keeplength" type="boolean" truevalue="--keeplength" falsevalue="" checked="True" label="Keep alignment length" help="The alignment length is unchanged.  Insertions at the additional sequences are deleted"/>
+        <param argument="--keeplength" type="boolean" truevalue="--keeplength" falsevalue="" checked="True" label="Keep alignment length" help="The alignment length is unchanged.  Insertions at the additional sequences are deleted. Not available when the original alignment is not preserved (--seed)."/>
         <param argument="--mapout" type="boolean" truevalue="--mapout" falsevalue="" checked="False" label="Output a correspondance table of position." help="Output a correspondence table of positions, sequence.map, between before and after the calculation.  The mapout option automatically turns on the keeplength option, to keep the numbering of sites in the reference alignment"/>
         <param argument="--reorder" type="boolean" truevalue="" falsevalue="--reorder" checked="True" label="Preserve the original order of sequences."/>
     </inputs>
     <outputs>
         <data format="fasta" name="outputAlignment" label="${tool.name} on ${on_string} : New alignment"/>
         <data name="outputmap" format="tabular" label="${tool.name} on ${on_string} : Correspondance of positions ">
-            <filter>map == True</filter>
+            <filter>mapout and not (sequences["sequenceType"] == "singleseq" and sequences["preservegap"] == "--seed")</filter>
         </data>
     </outputs>
     <tests>
@@ -74,6 +82,42 @@ ln -s '$inputAlignment' input_dir/alignment
             <param name="mapout" value="False"/>
             <output name="outputAlignment" ftype="fasta" file="mafft_add_result.aln"/>
         </test>
+        <!-- add without preserving gaps: existing alignment is the seed,
+             keeplength (on by default) does not apply -->
+        <test expect_num_outputs="1">
+            <param name="inputSequences" value="add_seq.fa"/>
+            <param name="inputAlignment" value="mafft_default.aln"/>
+            <conditional name="sequences">
+                <param name="sequenceType" value="singleseq"/>
+                <param name="preservegap" value="--seed"/>
+            </conditional>
+            <param name="keeplength" value="True"/>
+            <param name="mapout" value="True"/>
+            <output name="outputAlignment" ftype="fasta">
+                <metadata name="sequences" value="37"/>
+                <assert_contents>
+                    <has_text text=">     1== M63632   1 Lampetra japonica rhodopsin"/>
+                    <has_text text=">    36== X95604   1 Bombyx mori serotonin receptor"/>
+                    <not_has_text text="_seed_"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="2">
+            <param name="inputSequences" value="add_seq.fa"/>
+            <param name="inputAlignment" value="mafft_default.aln"/>
+            <conditional name="sequences">
+                <param name="sequenceType" value="singleseq"/>
+                <param name="preservegap" value="--add"/>
+            </conditional>
+            <param name="mapout" value="True"/>
+            <output name="outputAlignment" ftype="fasta" file="mafft_add_result.aln"/>
+            <output name="outputmap" ftype="tabular">
+                <assert_contents>
+                    <has_line line="# letter, position in the original sequence, position in the reference alignment"/>
+                    <has_line line="M, 1, 41"/>
+                </assert_contents>
+            </output>
+        </test>
     </tests>
     <help>
     <![CDATA[
@@ -82,7 +126,7 @@ Add one of more sequences to an existing alignment. The new sequence(s) can be c
 - Sequences in new_sequences are ungapped and then aligned to existing_alignment.
 - new_sequences is a single multi-FASTA format file.
 - existing_alignment is a single multi-FASTA format file.
-- Gaps in existing_alignment are preserved by default (--add), but it can be deactivated (--seed). In that case the aligned letters in the seed alignment are preserved but gaps are not necessarily preserved.
+- Gaps in existing_alignment are preserved by default (--add), but it can be deactivated (--seed). In that case existing_alignment is used as a seed alignment: its aligned letters are preserved but gaps are not necessarily preserved, and --keeplength and --mapout are ignored.
 - The alignment length may be conserved if the --keeplength option is given. The alignment length is unchanged.  Insertions at the new sequences are deleted.
 - --mapout options output a correspondence table of positions, new_sequences.map, between before and after the calculation.  The --mapout option automatically turns on the --keeplength option, to keep the numbering of sites in the reference alignment.
 - Omit --reorder to preserve the original sequence order.
