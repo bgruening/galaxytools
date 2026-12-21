@@ -1,0 +1,148 @@
+<tool id="bedscout_consensus" name="bedscout consensus" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>Build consensus loci across replicates or multi-condition peak universes</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="requirements"/>
+    <expand macro="version_command"/>
+    <command detect_errors="aggressive"><![CDATA[
+Rscript '${__tool_directory__}/bedscout_cli.R' consensus
+    --mode '$consensus_mode.mode'
+    --manifest '$inputs_manifest'
+    --min-consensus $consensus_mode.min_consensus
+    #if $consensus_mode.mode == 'consensus':
+        #if str($consensus_mode.resize) != '':
+            --resize $consensus_mode.resize
+        #end if
+    #else:
+        #if str($consensus_mode.resize_pre) != '':
+            --resize-pre $consensus_mode.resize_pre
+        #end if
+        #if str($consensus_mode.resize_post) != '':
+            --resize-post $consensus_mode.resize_post
+        #end if
+    #end if
+    --anchor '$anchor'
+    --out-bed '$out_bed'
+    #if $output_tabular:
+        $output_tabular '$out_tabular'
+    #end if
+    ]]></command>
+    <configfiles>
+        <configfile name="inputs_manifest"><![CDATA[#if $consensus_mode.mode == 'consensus':
+    #for $bed_file in $consensus_mode.input_beds:
+$bed_file
+    #end for
+#else:
+    #for $i, $cond in enumerate($consensus_mode.conditions):
+        #set $cname = str($cond.condition_name).strip() if str($cond.condition_name).strip() else 'condition_' + str($i + 1)
+        #set $clean_cname = $cname.replace('\t', ' ').replace('\n', ' ')
+        #for $rep_bed in $cond.replicate_beds:
+$clean_cname	$rep_bed
+        #end for
+    #end for
+#end if]]></configfile>
+    </configfiles>
+    <inputs>
+        <conditional name="consensus_mode">
+            <param argument="--mode" type="select" label="Consensus mode">
+                <option value="consensus" selected="true">Loci consensus across BED files (loci_consensus)</option>
+                <option value="universe">Multi-condition peak universe (gr_universe)</option>
+            </param>
+            <when value="consensus">
+                <param name="input_beds" type="data" format="bed" multiple="true" min="1" label="Input BED datasets"/>
+                <param argument="--min-consensus" type="integer" value="1" min="1" label="Minimum consensus" help="Minimum number of input BED sets a genomic position must appear in to be retained."/>
+                <param argument="--resize" type="integer" optional="true" min="1" label="Resize loci before consensus (bp)" help="Optional fixed width (bp) to resize all intervals before computing consensus. Leave empty to keep original widths."/>
+            </when>
+            <when value="universe">
+                <repeat name="conditions" title="Condition" min="1" default="1">
+                    <param name="condition_name" type="text" value="" label="Condition name" help="Condition label recorded in the 'source' provenance column. Defaults to condition_1, condition_2, etc."/>
+                    <param name="replicate_beds" type="data" format="bed" multiple="true" min="1" label="Replicate BED datasets"/>
+                </repeat>
+                <param argument="--min-consensus" type="integer" value="1" min="1" label="Minimum replicate consensus per condition" help="Minimum number of replicates within each condition a locus must appear in."/>
+                <param argument="--resize-pre" type="integer" optional="true" min="1" label="Resize replicate loci before per-condition consensus (bp)" help="Optional fixed width (bp) to resize replicate intervals before calling per-condition consensus."/>
+                <param argument="--resize-post" type="integer" optional="true" min="1" label="Resize final universe loci after merging (bp)" help="Optional fixed width (bp) to resize merged universe intervals."/>
+            </when>
+        </conditional>
+        <param argument="--anchor" type="select" label="Resize anchor" help="Anchor point used when resizing genomic intervals.">
+            <option value="center" selected="true">Center</option>
+            <option value="start">Start</option>
+            <option value="end">End</option>
+        </param>
+        <param name="output_tabular" type="boolean" truevalue="--out-tabular" falsevalue="" checked="false" label="Also output tabular table" help="Export a tabular table of resulting intervals (useful in universe mode to preserve the 'source' column header)."/>
+    </inputs>
+    <outputs>
+        <data name="out_bed" format="bed"/>
+        <data name="out_tabular" format="tabular" label="${tool.name} table on ${on_string}">
+            <filter>output_tabular</filter>
+        </data>
+    </outputs>
+    <tests>
+        <test expect_num_outputs="1">
+            <conditional name="consensus_mode">
+                <param name="mode" value="consensus"/>
+                <param name="input_beds" value="peaks_up.bed,peaks_down.bed,peaks_unchanged.bed" ftype="bed"/>
+                <param name="min_consensus" value="2"/>
+                <param name="resize" value="500"/>
+            </conditional>
+            <param name="anchor" value="start"/>
+            <param name="output_tabular" value="false"/>
+            <output name="out_bed" ftype="bed">
+                <assert_contents>
+                    <has_n_lines n="6"/>
+                    <has_n_columns n="6"/>
+                    <has_text text="chr1&#9;150&#9;1030"/>
+                    <has_text text="chr1&#9;11000&#9;11500"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="2">
+            <conditional name="consensus_mode">
+                <param name="mode" value="universe"/>
+                <repeat name="conditions">
+                    <param name="condition_name" value="condA"/>
+                    <param name="replicate_beds" value="peaks_up.bed,peaks_down.bed" ftype="bed"/>
+                </repeat>
+                <repeat name="conditions">
+                    <param name="condition_name" value="condB"/>
+                    <param name="replicate_beds" value="peaks_down.bed,peaks_unchanged.bed" ftype="bed"/>
+                </repeat>
+                <param name="min_consensus" value="2"/>
+            </conditional>
+            <param name="anchor" value="center"/>
+            <param name="output_tabular" value="true"/>
+            <output name="out_bed" ftype="bed">
+                <assert_contents>
+                    <has_n_lines n="5"/>
+                    <has_n_columns n="6"/>
+                    <has_text text="chr1&#9;150&#9;200&#9;condA,condB"/>
+                    <has_text text="chr1&#9;4000&#9;4050&#9;condB"/>
+                </assert_contents>
+            </output>
+            <output name="out_tabular" ftype="tabular">
+                <assert_contents>
+                    <has_n_lines n="6"/>
+                    <has_n_columns n="6"/>
+                    <has_text text="seqnames&#9;start&#9;end&#9;width&#9;strand&#9;source"/>
+                    <has_text text="condA,condB"/>
+                </assert_contents>
+            </output>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+**What it does**
+
+`bedscout consensus` constructs consensus genomic interval sets across replicates or across multiple experimental conditions (ignoring strand):
+
+- **Loci consensus** (`loci_consensus`): Computes base-pair coverage across all input BED datasets and retains merged intervals supported by at least `--min-consensus` sets. Optionally resizes intervals prior to computing coverage.
+- **Multi-condition peak universe** (`gr_universe`): First computes per-condition consensus intervals across replicates using `--min-consensus` (and optional `--resize-pre`), then merges across all conditions while recording condition provenance in a `source` column (e.g. `condA,condB`), and optionally resizes the final universe intervals (`--resize-post`).
+
+-----
+
+**Outputs**
+
+- **BED**: Consensus or peak universe intervals (in universe mode, the `source` provenance string is placed in the BED `name` column).
+- **Tabular** (optional): Full interval coordinates and metadata columns including `source` in universe mode.
+    ]]></help>
+    <expand macro="citations"/>
+</tool>
