@@ -1,0 +1,2424 @@
+<tool id="gnn_train_eval" name="Graph neural network training and evaluation" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>for node- and graph-level classification and regression</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="requirements" />
+    <command detect_errors="exit_code"><![CDATA[
+        python '$__tool_directory__/gnn_train_eval.py'
+            --inputs '$inputs'
+            --tool-version '@TOOL_VERSION@'
+            @DATA_ARGUMENTS@
+            --out-metrics '$out_metrics'
+            --out-predictions '$out_predictions'
+            #if $save and 'model' in str($save)
+            --out-weights '$out_weights'
+            --out-architecture '$out_architecture'
+            #end if
+            #if $save and 'history' in str($save)
+            --out-history '$out_history'
+            #end if
+            #if $save and 'plot' in str($save)
+            --out-plot '$out_plot'
+            #end if
+    ]]></command>
+    <configfiles>
+        <inputs name="inputs" />
+    </configfiles>
+    <inputs>
+        <conditional name="task">
+            <param name="task_type" type="select" label="Prediction task" help="Predict per node or per sample. Use a shared graph when only node values change across samples. Otherwise supply a separate graph per sample.">
+                <option value="classification" selected="true">Node classification</option>
+                <option value="regression">Node regression</option>
+                <option value="multilabel">Node multi-label classification</option>
+                <option value="graph_classification">Graph classification (shared graph)</option>
+                <option value="graph_regression">Graph regression (shared graph)</option>
+                <option value="own_graph_classification">Graph classification (one graph per sample)</option>
+                <option value="own_graph_regression">Graph regression (one graph per sample)</option>
+            </param>
+            <when value="classification">
+                <expand macro="node_inputs">
+                    <expand macro="label_column" />
+                </expand>
+                <expand macro="classification_output" />
+                <expand macro="class_balancing" />
+                <expand macro="scheme">
+                    <token name="holdout_methods">
+                        <option value="stratified" selected="true">Stratified shuffle split - every class split in the same proportions</option>
+                    </token>
+                    <token name="cv_splitters">
+                        <option value="StratifiedKFold" selected="true">StratifiedKFold - every fold keeps the class proportions</option>
+                    </token>
+                </expand>
+            </when>
+            <when value="regression">
+                <expand macro="node_inputs">
+                    <expand macro="label_column" />
+                </expand>
+                <expand macro="regression_settings" />
+                <expand macro="scheme" />
+            </when>
+            <when value="multilabel">
+                <expand macro="node_inputs">
+                    <expand macro="multilabel_labels" />
+                </expand>
+                <param name="threshold" type="float" value="0.5" min="0" max="1" label="Decision threshold" help="A label is positive at or above this probability. This affects F1 and label accuracy but leaves AUPRC and ROC AUC unchanged." />
+                <param name="output_activation" type="select" label="Output activation" help="Fixed for multi-label classification: binary cross-entropy is built on it.">
+                    <option value="sigmoid" selected="true">sigmoid per label - each label yes or no on its own</option>
+                </param>
+                <expand macro="class_balancing" />
+                <expand macro="scheme" />
+            </when>
+            <when value="graph_classification">
+                <expand macro="sample_inputs" />
+                <expand macro="graph_settings">
+                    <option value="concatenate">Concatenate - keeps which node is which (all samples share the same nodes)</option>
+                </expand>
+                <expand macro="classification_output" />
+                <expand macro="class_balancing" />
+                <expand macro="scheme">
+                    <token name="holdout_methods">
+                        <option value="stratified" selected="true">Stratified shuffle split - every class split in the same proportions</option>
+                    </token>
+                    <token name="cv_splitters">
+                        <option value="StratifiedKFold" selected="true">StratifiedKFold - every fold keeps the class proportions</option>
+                    </token>
+                </expand>
+            </when>
+            <when value="graph_regression">
+                <expand macro="sample_inputs" />
+                <expand macro="graph_settings">
+                    <option value="concatenate">Concatenate - keeps which node is which (all samples share the same nodes)</option>
+                </expand>
+                <expand macro="regression_settings" />
+                <expand macro="scheme" />
+            </when>
+            <when value="own_graph_classification">
+                <expand macro="own_graph_inputs" />
+                <expand macro="graph_settings" />
+                <expand macro="classification_output" />
+                <expand macro="class_balancing" />
+                <expand macro="scheme">
+                    <token name="holdout_methods">
+                        <option value="stratified" selected="true">Stratified shuffle split - every class split in the same proportions</option>
+                    </token>
+                    <token name="cv_splitters">
+                        <option value="StratifiedKFold" selected="true">StratifiedKFold - every fold keeps the class proportions</option>
+                    </token>
+                </expand>
+            </when>
+            <when value="own_graph_regression">
+                <expand macro="own_graph_inputs" />
+                <expand macro="graph_settings" />
+                <expand macro="regression_settings" />
+                <expand macro="scheme" />
+            </when>
+        </conditional>
+
+        <section name="data_prep" title="Data preparation" expanded="false">
+            <param name="scaling" type="select" label="Feature scaling" help="The statistics are taken over all nodes (or samples), labelled or not; no labels are used.">
+                <option value="standard" selected="true">Standardize - mean 0, standard deviation 1 per feature</option>
+                <option value="minmax">Min-max - every feature to the range 0 to 1</option>
+                <option value="none">None</option>
+            </param>
+            <param name="undirected" type="boolean" checked="true" label="Make the graph undirected" help="Adds the reverse of every edge, so information flows both ways." />
+            <param name="remove_self_loops" type="boolean" checked="true" label="Remove self-loops" help="Edges from a node to itself. Graph layers like GCNConv add their own." />
+        </section>
+
+        <section name="architecture" title="Model architecture" expanded="true">
+            <repeat name="hidden_layers" title="Hidden layer" min="0" default="1" max="20">
+                <expand macro="layer_selection">
+                    <param name="concat" type="boolean" checked="true" label="Concatenate the heads" help="Output width = heads x units. If not, the heads are averaged (width = units)." />
+                </expand>
+                <param name="units" type="integer" value="64" min="1" label="Units" help="Width of the layer's output." />
+                <expand macro="activation" />
+                <param name="dropout" type="float" value="0.5" min="0" max="1" label="Dropout rate" help="Fraction of the outputs set to 0 during training." />
+                <expand macro="normalization">
+                    <option value="graph">Graph normalization - each graph (sample) on its own</option>
+                </expand>
+                <param name="residual" type="boolean" checked="false" label="Residual connection" help="Adds the layer's input to its output (through a Linear layer if the widths differ). Often helps deeper models." />
+            </repeat>
+            <section name="dense_head" title="Dense head (optional Linear layers after the graph layers)" expanded="true">
+                <repeat name="dense_layers" title="Dense layer" min="0" default="0">
+                    <param name="units" type="integer" value="64" min="1" label="Units" />
+                    <expand macro="activation" />
+                    <param name="dropout" type="float" value="0" min="0" max="1" label="Dropout rate" />
+                    <expand macro="normalization" />
+                    <param name="residual" type="boolean" checked="false" label="Residual connection" help="Adds the layer's input to its output (through a Linear layer if the widths differ)." />
+                </repeat>
+            </section>
+            <section name="output_layer" title="Output layer" expanded="true" help="Units are set automatically: one per class (classification) or one (regression). The output activation is shown under Prediction task. Graph tasks always use a Linear output layer (after pooling there are no edges).">
+                <expand macro="layer_selection" />
+            </section>
+        </section>
+
+        <section name="training" title="Training" expanded="false">
+            <conditional name="optimizer">
+                <param name="optimizer_type" type="select" label="Select an optimizer">
+                    <option value="Adam" selected="true">Adam</option>
+                    <option value="AdamW">AdamW - Adam with decoupled weight decay</option>
+                    <option value="SGD">SGD - stochastic gradient descent</option>
+                    <option value="RMSprop">RMSprop</option>
+                </param>
+                <when value="Adam">
+                    <param name="learning_rate" type="float" value="0.01" min="0" label="Learning rate" />
+                    <param name="weight_decay" type="float" value="0.0005" min="0" label="Weight decay (L2 penalty)" />
+                </when>
+                <when value="AdamW">
+                    <param name="learning_rate" type="float" value="0.01" min="0" label="Learning rate" />
+                    <param name="weight_decay" type="float" value="0.01" min="0" label="Weight decay" />
+                </when>
+                <when value="SGD">
+                    <param name="learning_rate" type="float" value="0.1" min="0" label="Learning rate" />
+                    <param name="weight_decay" type="float" value="0.0005" min="0" label="Weight decay (L2 penalty)" />
+                    <param name="momentum" type="float" value="0.9" min="0" max="1" label="Momentum" />
+                </when>
+                <when value="RMSprop">
+                    <param name="learning_rate" type="float" value="0.01" min="0" label="Learning rate" />
+                    <param name="weight_decay" type="float" value="0.0005" min="0" label="Weight decay (L2 penalty)" />
+                </when>
+            </conditional>
+            <param name="epochs" type="integer" value="200" min="1" label="Maximum number of epochs" />
+            <param name="patience" type="integer" value="0" min="0" label="Early stopping patience" help="Stop after this many epochs without improvement in validation loss. Zero runs all epochs. With validation, the best epoch is kept in either case." />
+            <param name="seed" type="integer" value="0" min="0" max="4294967295" label="Random seed" help="Fixes splits and weight initialisation, so the same settings give the same result." />
+        </section>
+
+        <param name="save" type="select" multiple="true" display="checkboxes" optional="true" label="Additional outputs" help="Metrics and predictions are always produced.">
+            <option value="model" selected="true">Trained model</option>
+            <option value="history" selected="true">Training history (loss per epoch)</option>
+            <option value="plot" selected="true">Evaluation plot (precision-recall curves, or predicted vs true values)</option>
+        </param>
+    </inputs>
+    <outputs>
+        <data name="out_metrics" format="tabular" label="${tool.name} on ${on_string}: metrics" />
+        <data name="out_predictions" format="tabular" label="${tool.name} on ${on_string}: predictions" />
+        <data name="out_weights" format="safetensors" label="${tool.name} on ${on_string}: model weights">
+            <filter>save and 'model' in str(save)</filter>
+        </data>
+        <data name="out_architecture" format="json" label="${tool.name} on ${on_string}: model architecture">
+            <filter>save and 'model' in str(save)</filter>
+        </data>
+        <data name="out_history" format="tabular" label="${tool.name} on ${on_string}: training history">
+            <filter>save and 'history' in str(save)</filter>
+        </data>
+        <data name="out_plot" format="png" label="${tool.name} on ${on_string}: evaluation plot">
+            <filter>save and 'plot' in str(save)</filter>
+        </data>
+    </outputs>
+    <tests>
+        <!-- 1. edge list, holdout split, two hidden layers of different types -->
+        <test expect_num_outputs="6">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="holdout" />
+                    <param name="test_size" value="0.25" />
+                    <param name="val_size" value="0.25" />
+                </conditional>
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="feature_columns">
+                        <param name="selected" value="columns" />
+                        <param name="columns" value="2,3,4,5" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="SAGEConv" />
+                        <param name="aggr" value="max" />
+                    </conditional>
+                    <param name="units" value="16" />
+                    <param name="normalization" value="batch" />
+                </repeat>
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="Linear" />
+                    </conditional>
+                    <param name="units" value="8" />
+                    <param name="activation" value="elu" />
+                    <param name="dropout" value="0.2" />
+                </repeat>
+            </section>
+            <section name="training">
+                <param name="epochs" value="50" />
+                <param name="patience" value="10" />
+            </section>
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_n_columns n="4" />
+                    <has_line_matching expression="metric\ttrain\tval\ttest" />
+                    <has_text text="balanced_accuracy" />
+                    <has_text text="auprc_C" />
+                    <has_line_matching expression="macro_precision\t.*" />
+                    <has_line_matching expression="macro_recall\t.*" />
+                    <has_line_matching expression="mcc\t.*" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_n_lines n="61" />
+                    <has_n_columns n="7" />
+                    <has_line_matching expression="n05\t\tunlabelled\t.*" />
+                </assert_contents>
+            </output>
+            <output name="out_weights" ftype="safetensors">
+                <assert_contents>
+                    <has_size min="1000" />
+                </assert_contents>
+            </output>
+            <output name="out_architecture" ftype="json">
+                <assert_contents>
+                    <has_text text="&quot;format&quot;: &quot;galaxy-gnn-model&quot;" />
+                </assert_contents>
+            </output>
+            <output name="out_history">
+                <assert_contents>
+                    <has_line line="run&#009;epoch&#009;train_loss&#009;val_loss" />
+                </assert_contents>
+            </output>
+            <output name="out_plot" ftype="png">
+                <assert_contents>
+                    <has_size min="10000" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 2. adjacency matrix with ids, 3-fold cross-validation, GAT hidden layer -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="cross_validation" />
+                    <param name="n_splits" value="3" />
+                </conditional>
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="feature_columns">
+                        <param name="selected" value="columns" />
+                        <param name="columns" value="2,3,4,5" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="adjacency_matrix" />
+                        <param name="adjacency" value="adjacency.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GATConv" />
+                        <param name="heads" value="2" />
+                    </conditional>
+                    <param name="units" value="8" />
+                </repeat>
+                <section name="output_layer">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GCNConv" />
+                    </conditional>
+                </section>
+            </section>
+            <section name="training">
+                <conditional name="optimizer">
+                    <param name="optimizer_type" value="AdamW" />
+                </conditional>
+                <param name="epochs" value="30" />
+            </section>
+            <param name="save" value="plot" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_n_columns n="6" />
+                    <has_line_matching expression="metric\tfold_1\tfold_2\tfold_3\tmean\tstd" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_n_lines n="61" />
+                    <has_text text="fold_3" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 3. adjacency matrix without ids, predefined split, all other numeric columns as features -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="predefined" />
+                </conditional>
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <param name="split_column" value="7" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="adjacency_matrix" />
+                        <param name="adjacency" value="adjacency_no_ids.tabular" />
+                        <param name="has_node_ids" value="false" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="training">
+                <conditional name="optimizer">
+                    <param name="optimizer_type" value="SGD" />
+                </conditional>
+                <param name="epochs" value="30" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="num_nodes\t36\t10\t11" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_n_lines n="61" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 4. predefined split scheme without a split column is a readable error -->
+        <test expect_failure="true">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="predefined" />
+                </conditional>
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <assert_stderr>
+                <has_text text="needs a split column" />
+            </assert_stderr>
+        </test>
+        <!-- 5. csv node table + csv edge list, holdout split -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="holdout" />
+                </conditional>
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.csv" ftype="csv" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="feature_columns">
+                        <param name="selected" value="columns" />
+                        <param name="columns" value="2,3,4,5" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.csv" ftype="csv" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="30" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="metric\ttrain\tval\ttest" />
+                    <!-- 57 labelled nodes: 20% test, 20% validation, the rest training -->
+                    <has_line_matching expression="num_nodes\t33\t12\t12" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_n_lines n="61" />
+                    <has_n_columns n="7" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 6. csv node table + csv adjacency matrix with ids, predefined split -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="predefined" />
+                </conditional>
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.csv" ftype="csv" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <param name="split_column" value="7" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="adjacency_matrix" />
+                        <param name="adjacency" value="adjacency.csv" ftype="csv" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="30" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="num_nodes\t36\t10\t11" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_n_lines n="61" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 7. regression: edge list, holdout split, all outputs -->
+        <test expect_num_outputs="6">
+            <conditional name="task">
+                <param name="task_type" value="regression" />
+                <param name="loss" value="huber" />
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="holdout" />
+                </conditional>
+                <section name="input_graph">
+                    <param name="nodes" value="nodes_regression.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="feature_columns">
+                        <param name="selected" value="columns" />
+                        <param name="columns" value="2,3,4,5" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="SAGEConv" />
+                    </conditional>
+                    <param name="units" value="16" />
+                    <param name="dropout" value="0" />
+                </repeat>
+            </section>
+            <section name="training">
+                <param name="epochs" value="50" />
+            </section>
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="metric\ttrain\tval\ttest" />
+                    <has_line_matching expression="num_nodes\t33\t12\t12" />
+                    <has_text text="rmse" />
+                    <has_text text="pearson_r" />
+                    <has_line_matching expression="spearman_r\t.*" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_line line="node_id&#009;true_value&#009;split&#009;predicted_value" />
+                    <has_n_lines n="61" />
+                    <has_line_matching expression="n05\t\tunlabelled\t.*" />
+                </assert_contents>
+            </output>
+            <output name="out_weights" ftype="safetensors">
+                <assert_contents>
+                    <has_size min="1000" />
+                </assert_contents>
+            </output>
+            <output name="out_architecture" ftype="json">
+                <assert_contents>
+                    <has_text text="&quot;format&quot;: &quot;galaxy-gnn-model&quot;" />
+                </assert_contents>
+            </output>
+            <output name="out_history">
+                <assert_contents>
+                    <has_line line="run&#009;epoch&#009;train_loss&#009;val_loss" />
+                </assert_contents>
+            </output>
+            <output name="out_plot" ftype="png">
+                <assert_contents>
+                    <has_size min="10000" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 8. regression: csv node table + csv adjacency matrix, 3-fold cross-validation -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="regression" />
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="cross_validation" />
+                    <param name="n_splits" value="3" />
+                </conditional>
+                <section name="input_graph">
+                    <param name="nodes" value="nodes_regression.csv" ftype="csv" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="feature_columns">
+                        <param name="selected" value="columns" />
+                        <param name="columns" value="2,3,4,5" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="adjacency_matrix" />
+                        <param name="adjacency" value="adjacency.csv" ftype="csv" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="30" />
+            </section>
+            <param name="save" value="plot" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="metric\tfold_1\tfold_2\tfold_3\tmean\tstd" />
+                    <has_text text="r2" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_n_lines n="61" />
+                    <has_n_columns n="4" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 9. regression on text labels is a readable error -->
+        <test expect_failure="true">
+            <conditional name="task">
+                <param name="task_type" value="regression" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="feature_columns">
+                        <param name="selected" value="columns" />
+                        <param name="columns" value="2,3,4,5" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <assert_stderr>
+                <has_text text="node regression needs numbers in the label column" />
+            </assert_stderr>
+        </test>
+        <!-- 10. class-balanced weights (effective number) with focal loss -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <conditional name="weighting">
+                    <param name="class_weight" value="effective_number" />
+                    <param name="beta" value="0.99" />
+                </conditional>
+                <conditional name="focal">
+                    <param name="use_focal" value="yes" />
+                    <param name="gamma" value="2" />
+                </conditional>
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="feature_columns">
+                        <param name="selected" value="columns" />
+                        <param name="columns" value="2,3,4,5" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="30" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_text text="balanced_accuracy" />
+                </assert_contents>
+            </output>
+            <output name="out_history">
+                <assert_contents>
+                    <has_n_lines min="2" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="class weights (effective number, beta=0.99): A=1, B=1, C=1" />
+                <has_text text="focal loss, gamma=2" />
+            </assert_stdout>
+        </test>
+        <!-- 11. dense head of two Linear layers before a Linear output layer -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="feature_columns">
+                        <param name="selected" value="columns" />
+                        <param name="columns" value="2,3,4,5" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <section name="dense_head">
+                    <repeat name="dense_layers">
+                        <param name="units" value="32" />
+                        <param name="activation" value="relu" />
+                    </repeat>
+                    <repeat name="dense_layers">
+                        <param name="units" value="16" />
+                        <param name="activation" value="elu" />
+                        <param name="dropout" value="0.2" />
+                    </repeat>
+                </section>
+                <section name="output_layer">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="Linear" />
+                    </conditional>
+                </section>
+            </section>
+            <section name="training">
+                <param name="epochs" value="30" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_text text="accuracy" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_n_lines n="61" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="dense head: 2 layers" />
+            </assert_stdout>
+        </test>
+        <!-- 12. regression with a softplus output (only positive predictions), target not standardized -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="regression" />
+                <param name="scale_target" value="false" />
+                <param name="output_activation" value="softplus" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes_regression.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="feature_columns">
+                        <param name="selected" value="columns" />
+                        <param name="columns" value="2,3,4,5" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="30" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_text text="rmse" />
+                    <has_text text="r2" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_n_lines n="61" />
+                    <has_text_matching expression="\t-[0-9.e+-]+\n" negate="true" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="WARNING: the softplus output only predicts values above 0" />
+            </assert_stdout>
+        </test>
+        <!-- 13. model export only: safetensors weights + JSON architecture -->
+        <test expect_num_outputs="4">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="feature_columns">
+                        <param name="selected" value="columns" />
+                        <param name="columns" value="2,3,4,5" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <section name="dense_head">
+                    <repeat name="dense_layers">
+                        <param name="units" value="8" />
+                    </repeat>
+                </section>
+            </section>
+            <section name="training">
+                <param name="epochs" value="20" />
+            </section>
+            <param name="save" value="model" />
+            <output name="out_weights" ftype="safetensors">
+                <assert_contents>
+                    <has_size min="1000" />
+                </assert_contents>
+            </output>
+            <output name="out_architecture" ftype="json">
+                <assert_contents>
+                    <has_text text="&quot;format&quot;: &quot;galaxy-gnn-model&quot;" />
+                    <has_text_matching expression="&quot;class_weights&quot;: \[\s*1" />
+                    <has_text_matching expression="&quot;dense_layers&quot;: \[\s*\{\s*&quot;units&quot;: 8" />
+                    <has_text text="&quot;feature_names&quot;" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 14. focal loss with gamma below 1 on a model that becomes very confident: no NaN loss -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <conditional name="weighting">
+                    <param name="class_weight" value="effective_number" />
+                    <param name="beta" value="0.99" />
+                </conditional>
+                <conditional name="focal">
+                    <param name="use_focal" value="yes" />
+                    <param name="gamma" value="0.5" />
+                </conditional>
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="holdout" />
+                    <param name="test_size" value="0.25" />
+                    <param name="val_size" value="0" />
+                </conditional>
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="feature_columns">
+                        <param name="selected" value="columns" />
+                        <param name="columns" value="2,3,4,5" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="SAGEConv" />
+                        <param name="aggr" value="max" />
+                    </conditional>
+                    <param name="units" value="16" />
+                    <param name="dropout" value="0" />
+                    <param name="normalization" value="batch" />
+                </repeat>
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="Linear" />
+                    </conditional>
+                    <param name="units" value="8" />
+                    <param name="activation" value="elu" />
+                    <param name="dropout" value="0.2" />
+                </repeat>
+            </section>
+            <section name="training">
+                <conditional name="optimizer">
+                    <param name="optimizer_type" value="Adam" />
+                    <param name="learning_rate" value="0.1" />
+                </conditional>
+                <param name="epochs" value="500" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_history">
+                <assert_contents>
+                    <has_n_lines n="501" />
+                    <not_has_text text="nan" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 15. graph classification: shared graph + one node-value table, stratified holdout -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="graph_classification" />
+                <section name="input_samples">
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="sample_graph_edges.tabular" />
+                    </conditional>
+                    <param name="values" value="sample_values_a.tabular" />
+                    <param name="orientation" value="samples_in_rows" />
+                    <param name="samples" value="samples.tabular" />
+                    <param name="sample_id_column" value="1" />
+                    <param name="label_column" value="2" />
+                </section>
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="holdout" />
+                    <param name="test_size" value="0.2" />
+                    <param name="val_size" value="0.2" />
+                </conditional>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="30" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="num_samples\t45\t16\t16" />
+                    <has_text text="balanced_accuracy" />
+                    <has_line_matching expression="mcc\t.*" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_line_matching expression="sample_id\ttrue_label\tsplit\tpredicted_label\t.*" />
+                    <has_n_lines n="81" />
+                    <has_line_matching expression="s05\t\tunlabelled\t.*" />
+                </assert_contents>
+            </output>
+            <output name="out_history">
+                <assert_contents>
+                    <has_n_lines n="31" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="80 samples (77 labelled), 30 nodes kept" />
+                <has_text text="output layer: Linear (graph-level)" />
+            </assert_stdout>
+        </test>
+        <!-- 16. graph classification: two node-value tables (one stored nodes x samples, csv), 3-fold CV, concatenate pooling -->
+        <test expect_num_outputs="5">
+            <conditional name="task">
+                <param name="task_type" value="graph_classification" />
+                <section name="input_samples">
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="sample_graph_edges.tabular" />
+                    </conditional>
+                    <param name="values" value="sample_values_a.tabular" />
+                    <param name="orientation" value="samples_in_rows" />
+                    <repeat name="more_values">
+                        <param name="values" value="sample_values_b_by_node.csv" ftype="csv" />
+                        <param name="orientation" value="nodes_in_rows" />
+                    </repeat>
+                    <param name="samples" value="samples.tabular" />
+                    <param name="sample_id_column" value="1" />
+                    <param name="label_column" value="2" />
+                </section>
+                <param name="pooling" value="concatenate" />
+                <param name="batch_size" value="16" />
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="cross_validation" />
+                    <param name="n_splits" value="3" />
+                </conditional>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GCNConv" />
+                    </conditional>
+                    <param name="units" value="8" />
+                </repeat>
+                <section name="dense_head">
+                    <repeat name="dense_layers">
+                        <param name="units" value="16" />
+                    </repeat>
+                </section>
+            </section>
+            <section name="training">
+                <param name="epochs" value="20" />
+            </section>
+            <param name="save" value="model,history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="metric\tfold_1\tfold_2\tfold_3\tmean\tstd" />
+                    <has_text text="num_samples" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_n_lines n="81" />
+                    <has_text text="fold_3" />
+                </assert_contents>
+            </output>
+            <output name="out_history">
+                <assert_contents>
+                    <has_text text="final" />
+                </assert_contents>
+            </output>
+            <output name="out_weights" ftype="safetensors">
+                <assert_contents>
+                    <has_size min="1000" />
+                </assert_contents>
+            </output>
+            <output name="out_architecture" ftype="json">
+                <assert_contents>
+                    <has_text text="&quot;level&quot;: &quot;graph&quot;" />
+                    <has_text text="&quot;pooling&quot;: &quot;concatenate&quot;" />
+                    <has_text text="&quot;orientation&quot;: &quot;nodes_in_rows&quot;" />
+                    <has_text text="&quot;g30&quot;" />
+                    <has_text text="&quot;scaling_order&quot;" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="2 node values per node" />
+            </assert_stdout>
+        </test>
+        <!-- 17. graph regression: predefined split, sum pooling -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="graph_regression" />
+                <section name="input_samples">
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="sample_graph_edges.tabular" />
+                    </conditional>
+                    <param name="values" value="sample_values_a.tabular" />
+                    <param name="orientation" value="samples_in_rows" />
+                    <param name="samples" value="samples.tabular" />
+                    <param name="sample_id_column" value="1" />
+                    <param name="label_column" value="3" />
+                    <param name="split_column" value="4" />
+                </section>
+                <param name="pooling" value="sum" />
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="predefined" />
+                </conditional>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="30" />
+            </section>
+            <param name="save" value="plot" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="num_samples\t53\t12\t12" />
+                    <has_text text="rmse" />
+                    <has_line_matching expression="spearman_r\t.*" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_line_matching expression="sample_id\ttrue_value\tsplit\tpredicted_value" />
+                    <has_n_lines n="81" />
+                </assert_contents>
+            </output>
+            <output name="out_plot" ftype="png">
+                <assert_contents>
+                    <has_size min="10000" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 18. graph classification with the shared graph given as an adjacency matrix -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="graph_classification" />
+                <section name="input_samples">
+                    <conditional name="structure">
+                        <param name="structure_type" value="adjacency_matrix" />
+                        <param name="adjacency" value="sample_graph_adjacency.tabular" />
+                        <param name="has_node_ids" value="true" />
+                    </conditional>
+                    <param name="values" value="sample_values_a.tabular" />
+                    <param name="orientation" value="samples_in_rows" />
+                    <param name="samples" value="samples.tabular" />
+                    <param name="sample_id_column" value="1" />
+                    <param name="label_column" value="2" />
+                </section>
+                <param name="pooling" value="max" />
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="20" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_text text="balanced_accuracy" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="30 nodes kept (0 dropped from the graph, 0 from the node-value tables)" />
+            </assert_stdout>
+        </test>
+        <!-- 19. no node id shared by the graph and the node values is a readable error -->
+        <test expect_failure="true">
+            <conditional name="task">
+                <param name="task_type" value="graph_classification" />
+                <section name="input_samples">
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                    <param name="values" value="sample_values_a.tabular" />
+                    <param name="orientation" value="samples_in_rows" />
+                    <param name="samples" value="samples.tabular" />
+                    <param name="sample_id_column" value="1" />
+                    <param name="label_column" value="2" />
+                </section>
+            </conditional>
+            <assert_stderr>
+                <has_text text="no node ids are shared by the graph" />
+            </assert_stderr>
+        </test>
+        <!-- 20. graph classification, adjacency matrix without ids (row i = node i of the first node-value table) -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="graph_classification" />
+                <section name="input_samples">
+                    <conditional name="structure">
+                        <param name="structure_type" value="adjacency_matrix" />
+                        <param name="adjacency" value="sample_graph_adjacency_no_ids.tabular" />
+                        <param name="has_node_ids" value="false" />
+                    </conditional>
+                    <param name="values" value="sample_values_a.tabular" />
+                    <param name="orientation" value="samples_in_rows" />
+                    <param name="samples" value="samples.tabular" />
+                    <param name="sample_id_column" value="1" />
+                    <param name="label_column" value="2" />
+                </section>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="10" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="num_samples\t45\t16\t16" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="30 nodes kept (0 dropped from the graph, 0 from the node-value tables), 1 node values per node, 80 directed edges" />
+            </assert_stdout>
+        </test>
+        <!-- 21. all other numeric columns as features, no split column: the text split column is left out -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="30" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="metric\ttrain\tval\ttest" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="4 features" />
+                <has_text text="text columns left out of the features: split" />
+            </assert_stdout>
+        </test>
+        <!-- 22. prelu in a hidden layer: its learned slope is saved with the weights -->
+        <test expect_num_outputs="4">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <param name="units" value="16" />
+                    <param name="activation" value="prelu" />
+                </repeat>
+            </section>
+            <section name="training">
+                <param name="epochs" value="20" />
+            </section>
+            <param name="save" value="model" />
+            <output name="out_weights" ftype="safetensors">
+                <assert_contents>
+                    <has_text text="activations.0.weight" />
+                </assert_contents>
+            </output>
+            <output name="out_architecture" ftype="json">
+                <assert_contents>
+                    <has_text text="&quot;activation&quot;: &quot;prelu&quot;" />
+                    <has_text text="&quot;output_activation&quot;: &quot;softmax&quot;" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 23. regression with a tanh output: targets outside -1 to 1 give a warning -->
+        <test expect_num_outputs="4">
+            <conditional name="task">
+                <param name="task_type" value="regression" />
+                <param name="output_activation" value="tanh" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes_regression.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="20" />
+            </section>
+            <param name="save" value="model" />
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_n_lines n="61" />
+                </assert_contents>
+            </output>
+            <output name="out_architecture" ftype="json">
+                <assert_contents>
+                    <has_text text="&quot;output_activation&quot;: &quot;tanh&quot;" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="WARNING: the tanh output only predicts values between -1 and 1" />
+            </assert_stdout>
+        </test>
+        <!-- 24. multi-label: one column per label, holdout, edge list, all outputs -->
+        <test expect_num_outputs="6">
+            <conditional name="task">
+                <param name="task_type" value="multilabel" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes_multilabel.tabular" />
+                    <param name="id_column" value="1" />
+                    <conditional name="label_format">
+                        <param name="format" value="columns" />
+                        <param name="label_columns" value="6,7,8" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="50" />
+            </section>
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="metric\ttrain\tval\ttest" />
+                    <has_line_matching expression="num_nodes\t33\t12\t12" />
+                    <has_line_matching expression="label_accuracy\t.*" />
+                    <has_line_matching expression="micro_f1\t.*" />
+                    <has_line_matching expression="macro_auprc\t.*" />
+                    <has_line_matching expression="f1_label_z\t.*" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_n_lines n="61" />
+                    <has_line line="node_id&#009;split&#009;predicted_labels&#009;true_label_x&#009;prob_label_x&#009;true_label_y&#009;prob_label_y&#009;true_label_z&#009;prob_label_z" />
+                    <has_line_matching expression="n07\tunlabelled\t[a-z_,]*\t\t[0-9.]+\t\t[0-9.]+\t\t[0-9.]+" />
+                </assert_contents>
+            </output>
+            <output name="out_weights" ftype="safetensors">
+                <assert_contents>
+                    <has_size min="1000" />
+                </assert_contents>
+            </output>
+            <output name="out_architecture" ftype="json">
+                <assert_contents>
+                    <has_text text="&quot;task&quot;: &quot;multilabel&quot;" />
+                    <has_text text="&quot;output_activation&quot;: &quot;sigmoid&quot;" />
+                    <has_text text="&quot;threshold&quot;: 0.5" />
+                </assert_contents>
+            </output>
+            <output name="out_history">
+                <assert_contents>
+                    <has_line line="run&#009;epoch&#009;train_loss&#009;val_loss" />
+                </assert_contents>
+            </output>
+            <output name="out_plot" ftype="png">
+                <assert_contents>
+                    <has_size min="10000" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="3 labels: label_x, label_y, label_z" />
+            </assert_stdout>
+        </test>
+        <!-- 25. multi-label: 3-fold KFold with class-balanced weights and focal loss -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="multilabel" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes_multilabel.tabular" />
+                    <param name="id_column" value="1" />
+                    <conditional name="label_format">
+                        <param name="format" value="columns" />
+                        <param name="label_columns" value="6,7,8" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+                <conditional name="weighting">
+                    <param name="class_weight" value="effective_number" />
+                    <param name="beta" value="0.99" />
+                </conditional>
+                <conditional name="focal">
+                    <param name="use_focal" value="yes" />
+                    <param name="gamma" value="2" />
+                </conditional>
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="cross_validation" />
+                    <param name="n_splits" value="3" />
+                </conditional>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="20" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="metric\tfold_1\tfold_2\tfold_3\tmean\tstd" />
+                    <has_line_matching expression="macro_roc_auc\t.*" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="label weights (effective number, beta=0.99): label_x no=" />
+                <has_text text="focal loss, gamma=2" />
+            </assert_stdout>
+        </test>
+        <!-- 26. multi-label: predefined split, adjacency matrix with ids -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="multilabel" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes_multilabel.tabular" />
+                    <param name="id_column" value="1" />
+                    <conditional name="label_format">
+                        <param name="format" value="columns" />
+                        <param name="label_columns" value="6,7,8" />
+                    </conditional>
+                    <param name="split_column" value="10" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="adjacency_matrix" />
+                        <param name="adjacency" value="adjacency.tabular" />
+                    </conditional>
+                </section>
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="predefined" />
+                </conditional>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="20" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="num_nodes\t35\t11\t11" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="4 features" />
+            </assert_stdout>
+        </test>
+        <!-- 27. multi-label: one column listing the labels, empty cell = no labels -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="multilabel" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes_multilabel.tabular" />
+                    <param name="id_column" value="1" />
+                    <conditional name="label_format">
+                        <param name="format" value="list" />
+                        <param name="label_column" value="9" />
+                        <param name="separator" value="semicolon" />
+                        <param name="empty_means" value="no_labels" />
+                    </conditional>
+                    <conditional name="feature_columns">
+                        <param name="selected" value="columns" />
+                        <param name="columns" value="2,3,4,5" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="20" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="num_nodes\t36\t12\t12" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_n_lines n="61" />
+                    <has_text text="prob_z" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="3 labels: x, y, z" />
+            </assert_stdout>
+        </test>
+        <!-- 28. multi-label: a decision threshold other than 0.5 -->
+        <test expect_num_outputs="4">
+            <conditional name="task">
+                <param name="task_type" value="multilabel" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes_multilabel.tabular" />
+                    <param name="id_column" value="1" />
+                    <conditional name="label_format">
+                        <param name="format" value="columns" />
+                        <param name="label_columns" value="6,7,8" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+                <param name="threshold" value="0.9" />
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="50" />
+            </section>
+            <param name="save" value="model" />
+            <output name="out_architecture" ftype="json">
+                <assert_contents>
+                    <has_text text="&quot;threshold&quot;: 0.9" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="decision threshold 0.9" />
+            </assert_stdout>
+        </test>
+        <!-- 29. multi-label: a label column with values other than yes / no is a readable error -->
+        <test expect_failure="true">
+            <conditional name="task">
+                <param name="task_type" value="multilabel" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes_multilabel.tabular" />
+                    <param name="id_column" value="1" />
+                    <conditional name="label_format">
+                        <param name="format" value="columns" />
+                        <param name="label_columns" value="2,6" />
+                    </conditional>
+                    <conditional name="feature_columns">
+                        <param name="selected" value="columns" />
+                        <param name="columns" value="3,4,5" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <assert_stderr>
+                <has_text text="label column 'f1' has the value" />
+            </assert_stderr>
+        </test>
+        <!-- 30. multi-label: only one label is a readable error -->
+        <test expect_failure="true">
+            <conditional name="task">
+                <param name="task_type" value="multilabel" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes_multilabel.tabular" />
+                    <param name="id_column" value="1" />
+                    <conditional name="label_format">
+                        <param name="format" value="columns" />
+                        <param name="label_columns" value="6" />
+                    </conditional>
+                    <conditional name="feature_columns">
+                        <param name="selected" value="columns" />
+                        <param name="columns" value="2,3,4,5" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <assert_stderr>
+                <has_text text="multi-label needs at least two labels" />
+            </assert_stderr>
+        </test>
+        <!-- 31. one graph per sample: classification of molecules (MUTAG), stratified holdout, GIN layers, sum pooling, all outputs -->
+        <test expect_num_outputs="6">
+            <conditional name="task">
+                <param name="task_type" value="own_graph_classification" />
+                <section name="input_graphs">
+                    <param name="nodes" value="mutag_nodes.tabular" />
+                    <param name="edges" value="mutag_edges.tabular" />
+                    <param name="samples" value="mutag_graphs.tabular" />
+                </section>
+                <param name="pooling" value="sum" />
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GINConv" />
+                    </conditional>
+                    <param name="units" value="32" />
+                </repeat>
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GINConv" />
+                    </conditional>
+                    <param name="units" value="32" />
+                </repeat>
+            </section>
+            <section name="training">
+                <param name="epochs" value="30" />
+            </section>
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="metric\ttrain\tval\ttest" />
+                    <has_line_matching expression="num_samples\t36\t12\t12" />
+                    <has_text text="auprc_mutagenic" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_n_lines n="61" />
+                    <has_line_matching expression="graph_id\ttrue_label\tsplit\tpredicted_label\tprob_mutagenic\tprob_not_mutagenic" />
+                </assert_contents>
+            </output>
+            <output name="out_weights" ftype="safetensors">
+                <assert_contents>
+                    <has_size min="1000" />
+                </assert_contents>
+            </output>
+            <output name="out_architecture" ftype="json">
+                <assert_contents>
+                    <has_text text="&quot;graph_input&quot;: &quot;own&quot;" />
+                    <has_text text="&quot;pooling&quot;: &quot;sum&quot;" />
+                    <has_text text="&quot;node_ids&quot;: null" />
+                </assert_contents>
+            </output>
+            <output name="out_history">
+                <assert_contents>
+                    <has_line line="run&#009;epoch&#009;train_loss&#009;val_loss" />
+                </assert_contents>
+            </output>
+            <output name="out_plot" ftype="png">
+                <assert_contents>
+                    <has_size min="10000" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="60 graphs (60 labelled), 1030 nodes, 1132 edges in the edge table, 7 features per node" />
+                <has_text text="output layer: Linear (graph-level); pooling: sum" />
+            </assert_stdout>
+        </test>
+        <!-- 32. one graph per sample: regression (ESOL solubility), csv node table, 3-fold KFold, mean pooling, model export -->
+        <test expect_num_outputs="4">
+            <conditional name="task">
+                <param name="task_type" value="own_graph_regression" />
+                <section name="input_graphs">
+                    <param name="nodes" value="esol_nodes.csv" />
+                    <param name="edges" value="esol_edges.tabular" />
+                    <param name="samples" value="esol_graphs.tabular" />
+                </section>
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="cross_validation" />
+                    <param name="n_splits" value="3" />
+                </conditional>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="30" />
+            </section>
+            <param name="save" value="model" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="metric\tfold_1\tfold_2\tfold_3\tmean\tstd" />
+                    <has_line_matching expression="spearman_r\t.*" />
+                </assert_contents>
+            </output>
+            <output name="out_predictions">
+                <assert_contents>
+                    <has_n_lines n="61" />
+                    <has_line_matching expression="graph_id\ttrue_value\tsplit\tpredicted_value" />
+                </assert_contents>
+            </output>
+            <output name="out_architecture" ftype="json">
+                <assert_contents>
+                    <has_text text="&quot;pooling&quot;: &quot;mean&quot;" />
+                    <has_text text="&quot;is_Cl&quot;" />
+                </assert_contents>
+            </output>
+            <assert_stdout>
+                <has_text text="14 features per node" />
+            </assert_stdout>
+        </test>
+        <!-- 33. one graph per sample: predefined split from the graph table -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="own_graph_classification" />
+                <section name="input_graphs">
+                    <param name="nodes" value="mutag_nodes.tabular" />
+                    <param name="edges" value="mutag_edges.tabular" />
+                    <param name="samples" value="mutag_graphs.tabular" />
+                    <param name="split_column" value="3" />
+                </section>
+                <conditional name="scheme">
+                    <param name="selected_scheme" value="predefined" />
+                </conditional>
+            </conditional>
+            <section name="training">
+                <param name="epochs" value="20" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="num_samples\t33\t11\t16" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 34. one graph per sample: an edge naming a node that is not in its graph is a readable error -->
+        <test expect_failure="true">
+            <conditional name="task">
+                <param name="task_type" value="own_graph_classification" />
+                <section name="input_graphs">
+                    <param name="nodes" value="mutag_nodes.tabular" />
+                    <param name="edges" value="edges_unknown_node.tabular" />
+                    <param name="samples" value="mutag_graphs.tabular" />
+                </section>
+            </conditional>
+            <assert_stderr>
+                <has_text text="names node 'a99', which is not in that graph in the node table" />
+            </assert_stderr>
+        </test>
+        <!-- 35. GATv2Conv and TransformerConv hidden layers, the second with a residual connection that needs a projection -->
+        <test expect_num_outputs="4">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GATv2Conv" />
+                        <param name="heads" value="2" />
+                    </conditional>
+                    <param name="units" value="8" />
+                </repeat>
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="TransformerConv" />
+                        <param name="heads" value="2" />
+                        <param name="concat" value="false" />
+                    </conditional>
+                    <param name="units" value="8" />
+                    <param name="residual" value="true" />
+                </repeat>
+            </section>
+            <section name="training">
+                <param name="epochs" value="30" />
+            </section>
+            <param name="save" value="model" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="metric\ttrain\tval\ttest" />
+                </assert_contents>
+            </output>
+            <output name="out_weights" ftype="safetensors">
+                <assert_contents>
+                    <has_text text="skips.1.weight" />
+                </assert_contents>
+            </output>
+            <output name="out_architecture" ftype="json">
+                <assert_contents>
+                    <has_text text="&quot;layer_type&quot;: &quot;GATv2Conv&quot;" />
+                    <has_text text="&quot;layer_type&quot;: &quot;TransformerConv&quot;" />
+                    <has_text text="&quot;residual&quot;: true" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 36. regression with ChebConv and ResGatedGraphConv hidden layers -->
+        <test expect_num_outputs="4">
+            <conditional name="task">
+                <param name="task_type" value="regression" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes_regression.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="ChebConv" />
+                        <param name="K" value="2" />
+                    </conditional>
+                    <param name="units" value="16" />
+                </repeat>
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="ResGatedGraphConv" />
+                    </conditional>
+                    <param name="units" value="16" />
+                </repeat>
+            </section>
+            <section name="training">
+                <param name="epochs" value="30" />
+            </section>
+            <param name="save" value="model" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="rmse\t.*" />
+                </assert_contents>
+            </output>
+            <output name="out_architecture" ftype="json">
+                <assert_contents>
+                    <has_text text="&quot;K&quot;: 2" />
+                    <has_text text="&quot;layer_type&quot;: &quot;ResGatedGraphConv&quot;" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 37. graph classification on a shared graph with a GPSConv layer (attention over all nodes of each sample) -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="graph_classification" />
+                <section name="input_samples">
+                    <param name="values" value="sample_values_a.tabular" />
+                    <param name="samples" value="samples.tabular" />
+                    <param name="sample_id_column" value="1" />
+                    <param name="label_column" value="2" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="sample_graph_edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GPSConv" />
+                        <param name="heads" value="4" />
+                    </conditional>
+                    <param name="units" value="16" />
+                    <param name="dropout" value="0" />
+                </repeat>
+            </section>
+            <section name="training">
+                <param name="epochs" value="20" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="num_samples\t45\t16\t16" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 38. one graph per sample (molecules) with a GPSConv layer using Performer attention -->
+        <test expect_num_outputs="3">
+            <conditional name="task">
+                <param name="task_type" value="own_graph_regression" />
+                <section name="input_graphs">
+                    <param name="nodes" value="esol_nodes.csv" />
+                    <param name="edges" value="esol_edges.tabular" />
+                    <param name="samples" value="esol_graphs.tabular" />
+                </section>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GPSConv" />
+                        <param name="heads" value="2" />
+                        <param name="attn_type" value="performer" />
+                    </conditional>
+                    <param name="units" value="16" />
+                    <param name="dropout" value="0" />
+                </repeat>
+            </section>
+            <section name="training">
+                <param name="epochs" value="20" />
+            </section>
+            <param name="save" value="history" />
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="rmse\t.*" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 39. GPSConv with units not divisible by the heads is a readable error -->
+        <test expect_failure="true">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GPSConv" />
+                        <param name="heads" value="4" />
+                    </conditional>
+                    <param name="units" value="10" />
+                </repeat>
+            </section>
+            <assert_stderr>
+                <has_text text="GPSConv needs units divisible by its attention heads, got 10 units and 4 heads" />
+            </assert_stderr>
+        </test>
+        <!-- 40. layer normalization in a hidden layer and in the dense head, saved in the model file (format 2) -->
+        <test expect_num_outputs="4">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GCNConv" />
+                    </conditional>
+                    <param name="units" value="16" />
+                    <param name="normalization" value="layer" />
+                </repeat>
+                <section name="dense_head">
+                    <repeat name="dense_layers">
+                        <param name="units" value="8" />
+                        <param name="normalization" value="layer" />
+                    </repeat>
+                </section>
+            </section>
+            <section name="training">
+                <param name="epochs" value="20" />
+            </section>
+            <param name="save" value="model" />
+            <output name="out_architecture" ftype="json">
+                <assert_contents>
+                    <has_text text="&quot;normalization&quot;: &quot;layer&quot;" />
+                    <has_text text="&quot;format_version&quot;: 2" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 41. graph normalization on molecules (MUTAG) with GINConv and sum pooling -->
+        <test expect_num_outputs="6">
+            <conditional name="task">
+                <param name="task_type" value="own_graph_classification" />
+                <section name="input_graphs">
+                    <param name="nodes" value="mutag_nodes.tabular" />
+                    <param name="edges" value="mutag_edges.tabular" />
+                    <param name="samples" value="mutag_graphs.tabular" />
+                </section>
+                <param name="pooling" value="sum" />
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GINConv" />
+                    </conditional>
+                    <param name="units" value="32" />
+                    <param name="normalization" value="graph" />
+                </repeat>
+            </section>
+            <section name="training">
+                <param name="epochs" value="20" />
+            </section>
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="accuracy\t.*" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 42. GPSConv with layer normalization (inside the layer and after it) -->
+        <test expect_num_outputs="6">
+            <conditional name="task">
+                <param name="task_type" value="graph_classification" />
+                <section name="input_samples">
+                    <param name="values" value="sample_values_a.tabular" />
+                    <param name="samples" value="samples.tabular" />
+                    <param name="sample_id_column" value="1" />
+                    <param name="label_column" value="2" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="sample_graph_edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GPSConv" />
+                        <param name="heads" value="2" />
+                    </conditional>
+                    <param name="units" value="16" />
+                    <param name="normalization" value="layer" />
+                </repeat>
+            </section>
+            <section name="training">
+                <param name="epochs" value="20" />
+            </section>
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="num_samples\t45\t16\t16" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 43. batch size 1 works with layer normalization in the dense head -->
+        <test expect_num_outputs="6">
+            <conditional name="task">
+                <param name="task_type" value="graph_classification" />
+                <section name="input_samples">
+                    <param name="values" value="sample_values_a.tabular" />
+                    <param name="samples" value="samples.tabular" />
+                    <param name="sample_id_column" value="1" />
+                    <param name="label_column" value="2" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="sample_graph_edges.tabular" />
+                    </conditional>
+                </section>
+                <param name="batch_size" value="1" />
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GCNConv" />
+                    </conditional>
+                    <param name="units" value="16" />
+                </repeat>
+                <section name="dense_head">
+                    <repeat name="dense_layers">
+                        <param name="units" value="8" />
+                        <param name="normalization" value="layer" />
+                    </repeat>
+                </section>
+            </section>
+            <section name="training">
+                <param name="epochs" value="20" />
+            </section>
+            <output name="out_metrics">
+                <assert_contents>
+                    <has_line_matching expression="mcc\t.*" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- 44. batch size 1 with batch normalization in the dense head is a readable error -->
+        <test expect_failure="true">
+            <conditional name="task">
+                <param name="task_type" value="graph_classification" />
+                <section name="input_samples">
+                    <param name="values" value="sample_values_a.tabular" />
+                    <param name="samples" value="samples.tabular" />
+                    <param name="sample_id_column" value="1" />
+                    <param name="label_column" value="2" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="sample_graph_edges.tabular" />
+                    </conditional>
+                </section>
+                <param name="batch_size" value="1" />
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GCNConv" />
+                    </conditional>
+                    <param name="units" value="16" />
+                </repeat>
+                <section name="dense_head">
+                    <repeat name="dense_layers">
+                        <param name="units" value="8" />
+                        <param name="normalization" value="batch" />
+                    </repeat>
+                </section>
+            </section>
+            <assert_stderr>
+                <has_text text="batch size of at least 2" />
+            </assert_stderr>
+        </test>
+        <!-- 45. model export: node classification, batch normalization, GCNConv then GATConv -->
+        <test expect_num_outputs="4">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GCNConv" />
+                    </conditional>
+                    <param name="units" value="16" />
+                    <param name="normalization" value="batch" />
+                </repeat>
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GATConv" />
+                        <param name="heads" value="2" />
+                    </conditional>
+                    <param name="units" value="8" />
+                    <param name="normalization" value="batch" />
+                </repeat>
+            </section>
+            <section name="training">
+                <param name="epochs" value="30" />
+                <param name="seed" value="0" />
+            </section>
+            <param name="save" value="model" />
+            <output name="out_weights" file="explain_node_class.safetensors" ftype="safetensors" compare="sim_size" delta="3000" />
+            <output name="out_architecture" file="explain_node_class.json" ftype="json" compare="sim_size" delta="1000" />
+        </test>
+        <!-- 46. model export: multi-label nodes, one column per label -->
+        <test expect_num_outputs="4">
+            <conditional name="task">
+                <param name="task_type" value="multilabel" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes_multilabel.tabular" />
+                    <param name="id_column" value="1" />
+                    <conditional name="label_format">
+                        <param name="format" value="columns" />
+                        <param name="label_columns" value="6,7,8" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GCNConv" />
+                    </conditional>
+                    <param name="units" value="16" />
+                </repeat>
+            </section>
+            <section name="training">
+                <param name="epochs" value="30" />
+                <param name="seed" value="0" />
+            </section>
+            <param name="save" value="model" />
+            <output name="out_weights" file="explain_node_multilabel.safetensors" ftype="safetensors" compare="sim_size" delta="3000" />
+            <output name="out_architecture" file="explain_node_multilabel.json" ftype="json" compare="sim_size" delta="1000" />
+        </test>
+        <!-- 47. model export: graph classification on a shared graph, graph normalization -->
+        <test expect_num_outputs="4">
+            <conditional name="task">
+                <param name="task_type" value="graph_classification" />
+                <section name="input_samples">
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="sample_graph_edges.tabular" />
+                    </conditional>
+                    <param name="values" value="sample_values_a.tabular" />
+                    <param name="orientation" value="samples_in_rows" />
+                    <param name="samples" value="samples.tabular" />
+                    <param name="sample_id_column" value="1" />
+                    <param name="label_column" value="2" />
+                </section>
+                <param name="pooling" value="concatenate" />
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GCNConv" />
+                    </conditional>
+                    <param name="units" value="8" />
+                    <param name="normalization" value="graph" />
+                </repeat>
+            </section>
+            <section name="training">
+                <param name="epochs" value="30" />
+                <param name="seed" value="0" />
+            </section>
+            <param name="save" value="model" />
+            <output name="out_weights" file="explain_shared_class.safetensors" ftype="safetensors" compare="sim_size" delta="3000" />
+            <output name="out_architecture" file="explain_shared_class.json" ftype="json" compare="sim_size" delta="1000" />
+        </test>
+        <!-- 48. model export: molecule classification (MUTAG), layer normalization -->
+        <test expect_num_outputs="4">
+            <conditional name="task">
+                <param name="task_type" value="own_graph_classification" />
+                <section name="input_graphs">
+                    <param name="nodes" value="mutag_nodes.tabular" />
+                    <param name="edges" value="mutag_edges.tabular" />
+                    <param name="samples" value="mutag_graphs.tabular" />
+                </section>
+                <param name="pooling" value="sum" />
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GINConv" />
+                    </conditional>
+                    <param name="units" value="32" />
+                    <param name="normalization" value="layer" />
+                </repeat>
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GINConv" />
+                    </conditional>
+                    <param name="units" value="32" />
+                    <param name="normalization" value="layer" />
+                </repeat>
+            </section>
+            <section name="training">
+                <param name="epochs" value="30" />
+                <param name="seed" value="0" />
+            </section>
+            <param name="save" value="model" />
+            <output name="out_weights" file="explain_mutag.safetensors" ftype="safetensors" compare="sim_size" delta="3000" />
+            <output name="out_architecture" file="explain_mutag.json" ftype="json" compare="sim_size" delta="1000" />
+        </test>
+        <!-- 49. model export: molecule regression (ESOL) -->
+        <test expect_num_outputs="4">
+            <conditional name="task">
+                <param name="task_type" value="own_graph_regression" />
+                <section name="input_graphs">
+                    <param name="nodes" value="esol_nodes.csv" />
+                    <param name="edges" value="esol_edges.tabular" />
+                    <param name="samples" value="esol_graphs.tabular" />
+                </section>
+                <param name="pooling" value="sum" />
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GINConv" />
+                    </conditional>
+                    <param name="units" value="32" />
+                </repeat>
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="GINConv" />
+                    </conditional>
+                    <param name="units" value="32" />
+                </repeat>
+            </section>
+            <section name="training">
+                <param name="epochs" value="30" />
+                <param name="seed" value="0" />
+            </section>
+            <param name="save" value="model" />
+            <output name="out_weights" file="explain_esol.safetensors" ftype="safetensors" compare="sim_size" delta="3000" />
+            <output name="out_architecture" file="explain_esol.json" ftype="json" compare="sim_size" delta="1000" />
+        </test>
+        <!-- 50. model export: hidden and output layers both Linear, so the graph structure plays no part -->
+        <test expect_num_outputs="4">
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <section name="architecture">
+                <repeat name="hidden_layers">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="Linear" />
+                    </conditional>
+                    <param name="units" value="16" />
+                </repeat>
+                <section name="output_layer">
+                    <conditional name="layer_selection">
+                        <param name="layer_type" value="Linear" />
+                    </conditional>
+                </section>
+            </section>
+            <section name="training">
+                <param name="epochs" value="30" />
+                <param name="seed" value="0" />
+            </section>
+            <param name="save" value="model" />
+            <output name="out_weights" file="explain_node_linear.safetensors" ftype="safetensors" compare="sim_size" delta="3000" />
+            <output name="out_architecture" file="explain_node_linear.json" ftype="json" compare="sim_size" delta="1000" />
+        </test>
+    </tests>
+    <help><![CDATA[
+Train a graph neural network and evaluate its predictions on held-out data.
+
+- **Node tasks** predict a class, a numeric value or several independent labels per node.
+- **Shared graph tasks** predict a class or value per sample. Samples share nodes and edges
+  but have different node features.
+- **One graph per sample** predicts a class or value for each graph. Graphs can have different
+  nodes and edges.
+
+-----
+
+**Inputs**
+
+*Node table* (tabular or csv, with a header line): one row per node.
+
+==========  ====  ====  ======  =====
+node_id     f1    f2    label   split
+==========  ====  ====  ======  =====
+TP53        0.18  2.0   driver  train
+A1BG        0.26  1.7
+==========  ====  ====  ======  =====
+
+- the **label** is a category (classification) or a number (regression);
+- the **label** of an unlabelled node is empty: the node is still part of the graph
+  (its neighbours see it) but is never used for training or scoring;
+- **features** are all remaining numeric columns, or the columns you choose;
+- the **split** column is only needed for the *predefined split* scheme.
+
+*Graph structure*, one of:
+
+**Edge list** (with a header line): one row per edge, two columns with node ids.
+
+======  ======
+source  target
+======  ======
+TP53    MDM2
+TP53    ATM
+======  ======
+
+**Adjacency matrix**: an N x N table of numbers; a non-zero entry in row i, column j is
+an edge from node i to node j (the value itself is not used as a weight). Either the
+first row and first column hold the node ids, as below, or there are no ids and row and
+column i belong to the i-th node of the node table.
+
+=======  ====  ====  ====
+node_id  TP53  MDM2  ATM
+=======  ====  ====  ====
+TP53     0     1     1
+MDM2     1     0     0
+ATM      1     0     0
+=======  ====  ====  ====
+
+*Multi-label labels*, one of:
+
+- **one column per label**: each cell holds yes or no (``1``/``0``, ``yes``/``no``,
+  ``true``/``false``) or nothing (unknown); the column headers are the label names;
+- **one column listing the labels**, for example ``blca;brca``: a listed label is yes, every
+  other label is no. An empty cell means unlabelled, or no labels, as chosen.
+
+==========  ====  ====  ==========  ==========
+node_id     f1    f2    label_blca  label_brca
+==========  ====  ====  ==========  ==========
+TP53        0.18  2.0   1           1
+A1BG        0.26  1.7   0
+==========  ====  ====  ==========  ==========
+
+A node is labelled when at least one of its labels is known; unknown cells count neither in
+the loss nor in the scores. Each label gets a sigmoid output, so the probabilities do not
+have to sum to 1; a label is predicted yes when its probability is at least the *decision
+threshold* (default 0.5). Class weights and focal loss work per label, with the classes no
+and yes. Splits are not stratified (stratification needs one class per node).
+
+*Graph tasks* take the graph structure as above, plus:
+
+*Node-value tables*: one number per sample and node, with a header line; the first
+column holds the ids. Rows may be samples (columns = nodes) or nodes (columns = samples),
+chosen per table. Each table adds one feature per node, for example expression and copy
+number. Nodes that are not in both the graph and every table are left out (the log says
+how many); all tables must hold the same samples.
+
+=========  ====  ====  ====
+sample_id  TP53  MDM2  ATM
+=========  ====  ====  ====
+patient1   2.1   0.3   1.2
+patient2   0.4   1.8   0.9
+=========  ====  ====  ====
+
+*Sample table*: one row per sample with a sample id, a label and optionally a split
+column. Samples without a label are predicted but not used for training or scoring.
+
+========  ===========  =====
+sample    cancer_type  split
+========  ===========  =====
+patient1  BRCA         train
+patient2  LUAD         test
+========  ===========  =====
+
+*Graph tasks with one graph per sample* take three tables:
+
+- *node table*: one row per node of every graph, with a graph id, a node id (unique within its
+  graph) and numeric feature columns;
+- *edge table*: one row per edge, with a graph id and the node ids at both ends;
+- *graph table*: one row per graph, with a graph id, a label and optionally a split column.
+
+========  =======  ===  ===  ===
+graph_id  node_id  C    N    O
+========  =======  ===  ===  ===
+mol1      a0       1    0    0
+mol1      a1       0    1    0
+mol2      a0       0    0    1
+mol2      a1       1    0    0
+========  =======  ===  ===  ===
+
+========  ======  ======
+graph_id  source  target
+========  ======  ======
+mol1      a0      a1
+mol2      a0      a1
+========  ======  ======
+
+========  =========  =====
+graph_id  label      split
+========  =========  =====
+mol1      mutagenic  train
+mol2      inactive   test
+========  =========  =====
+
+A graph may have a single node and no edges. Graphs without a label are predicted but not
+used for training or scoring. Edge features (such as bond types) are not used.
+
+**File formats**: every table may be *tabular* (tab-separated) or *csv*
+(comma-separated). If Galaxy guessed the wrong datatype on upload (for example *txt*),
+fix it with the pencil icon of the dataset, under *Datatypes*.
+
+-----
+
+**Schemes**
+
+- **Train, validate and test** splits labelled nodes or samples once. Validation loss
+  selects the best epoch. Without validation, the last epoch is kept.
+- **K-fold cross-validation** gives each labelled item a prediction from a model trained
+  without its label. Metrics include fold scores, means and standard deviations. The exported
+  model is a separate fit using the same validation fraction.
+- **Predefined split** uses the train, val and test assignments in the split column.
+
+Stratification preserves class proportions where possible for single-label classification.
+Node tasks use the full graph, with only training labels entering the loss. Graph tasks split
+by sample. Feature scaling uses all rows before splitting. For strictly independent test data,
+scale externally using training statistics and select *None*.
+
+-----
+
+**Model architecture**
+
+Choose the layer type, units, activation, dropout and normalization for each hidden layer.
+
+- *GCNConv* aggregates neighbours using degree weights.
+- *SAGEConv* combines the node's features with the mean, maximum or sum of its neighbours.
+- *GATConv* learns attention weights for neighbours. *GATv2Conv* lets their ranking
+  depend on the receiving node.
+- *TransformerConv* applies multi-head attention over neighbours.
+- *GPSConv* combines a local GIN layer with attention over all nodes in the graph.
+  Units must be divisible by the number of heads. Use Performer to reduce memory use
+  on large graphs.
+- *ChebConv* uses a filter of order K, reaching up to K - 1 hops.
+- *ResGatedGraphConv* learns a gate for each neighbour's message.
+- *GINConv* sums neighbour features and applies a small neural network.
+- *Linear* ignores edges. A stack of Linear layers gives a baseline for comparison.
+
+A *residual connection* adds the layer input to its output, projecting it to the new
+width when necessary. Normalization precedes activation. *Batch* uses batch statistics,
+*Layer* works across features within a row and *Graph* works within each graph.
+GPSConv also normalizes internally, using batch normalization when *None* is selected.
+
+For graph tasks, *pooling* reduces each graph to one vector by mean, maximum or sum.
+Shared graphs also support concatenation in a fixed node order. An optional *dense head*
+applies Linear layers before the output.
+
+Classification uses one output per class with softmax. Multi-label classification uses
+one sigmoid per label. Regression has one output in the target's original units. Choose
+an activation that covers the target range. The log warns if values fall outside it.
+
+-----
+
+**Class imbalance (classification)**
+
+The class weights scale each node's loss by the weight of its class, counted on the training
+nodes (n nodes, k classes, n_c nodes in class c):
+
+==============================  ==================================================
+Class weights                   Weight of class c
+==============================  ==================================================
+Inverse frequency (default)     n / (k * n_c)
+Class-balanced (Cui et al.)     (1 - beta) / (1 - beta^n_c), rescaled to sum to k
+None                            1
+==============================  ==================================================
+
+*Focal loss* (Lin et al. 2017) multiplies each node's loss by (1 - p)^gamma, p = predicted
+probability of its true class, so well-classified nodes count less. It works together with
+any of the class weights. These are the standard re-weighting methods used as baselines in
+graph imbalance studies; the weights used are printed in the log and saved with the model.
+
+-----
+
+**Outputs**
+
+- *metrics*, one column per split or per fold:
+
+  - classification: accuracy, balanced accuracy, macro F1, macro precision and recall,
+    Matthews correlation (MCC: 1 = perfect, 0 = no better than chance, robust to class
+    imbalance), and one-vs-rest AUPRC and ROC AUC per class;
+  - multi-label: label accuracy (share of known cells predicted right), micro F1 (over all
+    known cells), macro F1, AUPRC and ROC AUC (means over the labels), and F1, AUPRC and
+    ROC AUC per label;
+  - regression: RMSE and MAE (typical error, in the unit of the label), R squared
+    (1 = perfect, 0 = no better than always predicting the mean), Pearson correlation, and
+    Spearman correlation (the same on ranks: is the order of the predictions right?).
+
+- *predictions*: per node (or sample) the split or fold it was scored in and the prediction (label
+  and one probability column per class, or the predicted value). Multi-label: the labels
+  predicted yes, and per label the true value (1, 0 or empty) and the probability.
+- *model* (optional): two datasets, the weights (*safetensors*) and the architecture
+  (*json*: layers, input features and their scaling, classes, target scaling, settings).
+  Together they rebuild the model without running any stored code. Needs Galaxy 26.1 or newer.
+- *training history* (optional): training and validation loss per epoch.
+- *evaluation plot* (optional): precision-recall curves, or predicted vs true values; on
+  the test nodes (or samples), or the out-of-fold predictions.
+    ]]></help>
+    <expand macro="citations" />
+</tool>
