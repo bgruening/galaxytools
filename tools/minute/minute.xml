@@ -1,0 +1,500 @@
+<tool id="minute" name="minute" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>MINUTE-ChIP primary data analysis workflow</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="requirements"/>
+    <expand macro="version_command"/>
+    <command detect_errors="aggressive"><![CDATA[
+mkdir -p work/fastq work/ref &&
+
+## 1. Stage paired-end FASTQ files as <base>_R1.fastq.gz and <base>_R2.fastq.gz
+#if $reads_input.reads_source == 'collection':
+    #for $pair in $reads_input.paired_reads:
+        #set $base = str($pair.element_identifier).strip().replace(' ', '_')
+        #if $pair.forward.is_of_type('fastqsanger.gz'):
+            ln -s '$pair.forward' 'work/fastq/${base}_R1.fastq.gz' &&
+        #else:
+            gzip -c '$pair.forward' > 'work/fastq/${base}_R1.fastq.gz' &&
+        #end if
+        #if $pair.reverse.is_of_type('fastqsanger.gz'):
+            ln -s '$pair.reverse' 'work/fastq/${base}_R2.fastq.gz' &&
+        #else:
+            gzip -c '$pair.reverse' > 'work/fastq/${base}_R2.fastq.gz' &&
+        #end if
+    #end for
+#else:
+    #for $pair in $reads_input.read_pairs:
+        #set $base = str($pair.fastq_base).strip()
+        #if $pair.r1.is_of_type('fastqsanger.gz'):
+            ln -s '$pair.r1' 'work/fastq/${base}_R1.fastq.gz' &&
+        #else:
+            gzip -c '$pair.r1' > 'work/fastq/${base}_R1.fastq.gz' &&
+        #end if
+        #if $pair.r2.is_of_type('fastqsanger.gz'):
+            ln -s '$pair.r2' 'work/fastq/${base}_R2.fastq.gz' &&
+        #else:
+            gzip -c '$pair.r2' > 'work/fastq/${base}_R2.fastq.gz' &&
+        #end if
+    #end for
+#end if
+
+## 2. Stage reference FASTAs, optional exclude BEDs, and Bowtie2 indexes if needed
+#for $ref in $references:
+    #set $rname = str($ref.ref_name).strip()
+    mkdir -p 'work/ref/${rname}' &&
+    #if $ref.reference_source.source == 'history':
+        #if $ref.reference_source.fasta.is_of_type('fasta.gz'):
+            #set $ref_fasta = 'work/ref/' + $rname + '/ref.fa.gz'
+        #else:
+            #set $ref_fasta = 'work/ref/' + $rname + '/ref.fa'
+        #end if
+        ln -s '$ref.reference_source.fasta' '$ref_fasta' &&
+        #if $aligner_cond.aligner == 'bowtie2':
+            bowtie2-build --threads \${GALAXY_SLOTS:-4} -q '$ref_fasta' 'work/ref/${rname}/ref' &&
+        #end if
+    #else:
+        ln -s '${ref.reference_source.fasta.fields.path}' 'work/ref/${rname}/ref.fa' &&
+        #if $aligner_cond.aligner == 'bowtie2':
+            #if $ref.reference_source.bowtie2_index:
+                for f in '${ref.reference_source.bowtie2_index.fields.path}'.*.bt2; do
+                    ln -s "\$f" "work/ref/${rname}/ref.\${f#${ref.reference_source.bowtie2_index.fields.path}.}" || exit 1;
+                done &&
+            #else:
+                bowtie2-build --threads \${GALAXY_SLOTS:-4} -q 'work/ref/${rname}/ref.fa' 'work/ref/${rname}/ref' &&
+            #end if
+        #end if
+    #end if
+    #if $ref.exclude_bed:
+        ln -s '$ref.exclude_bed' 'work/ref/${rname}/exclude.bed' &&
+    #end if
+#end for
+
+## 3. Link generated minute.yaml into work/
+ln -s '$minute_yaml' work/minute.yaml &&
+
+## 4. Generate or link libraries.tsv and groups.tsv
+#if $design_mode.mode == 'barcodes':
+    minute init work_init --reads work/fastq --barcodes '$design_mode.barcodes_file' --input '$design_mode.input_prefix' --config work/minute.yaml &&
+    mv work_init/libraries.tsv work/libraries.tsv &&
+    mv work_init/groups.tsv work/groups.tsv &&
+#else:
+    ln -s '$design_mode.libraries_file' work/libraries.tsv &&
+    ln -s '$design_mode.groups_file' work/groups.tsv &&
+#end if
+
+## 5. Run Snakemake workflow via minute run
+cd work &&
+minute run --cores \${GALAXY_SLOTS:-4} '$target_cond.target_rule' &&
+
+## 6. Collect MultiQC report and dereference any symlinked demultiplexed FASTQs
+mv reports/multiqc_report*.html '$multiqc_report'
+#if $output_demultiplexed:
+    && for f in final/demultiplexed/*.fastq.gz; do
+        if [ -L "\$f" ]; then
+            cat "\$f" > "\$f.tmp" && mv "\$f.tmp" "\$f";
+        fi;
+    done
+#end if
+    ]]></command>
+    <configfiles>
+        <configfile name="minute_yaml"><![CDATA[
+references:
+#for $ref in $references:
+  #set $rname = str($ref.ref_name).strip()
+  ${rname}:
+    #if $ref.reference_source.source == 'history' and $ref.reference_source.fasta.is_of_type('fasta.gz'):
+    fasta: "ref/${rname}/ref.fa.gz"
+    #else:
+    fasta: "ref/${rname}/ref.fa"
+    #end if
+    #if $ref.exclude_bed:
+    exclude: "ref/${rname}/exclude.bed"
+    #else:
+    exclude: null
+    #end if
+#end for
+umi_length: ${umi_length}
+fragment_size: ${fragment_size}
+max_barcode_errors: ${max_barcode_errors}
+mapping_quality: ${mapping_quality}
+#if $target_cond.target_rule == 'mapq_bigwigs':
+mapping_quality_bigwig: ${target_cond.mapping_quality_bigwig}
+#else:
+mapping_quality_bigwig: 20
+#end if
+aligner: "${aligner_cond.aligner}"
+#if $aligner_cond.aligner == 'bowtie2':
+bowtie2_mode: "${aligner_cond.bowtie2_mode}"
+#end if
+        ]]></configfile>
+    </configfiles>
+    <inputs>
+        <conditional name="reads_input">
+            <param name="reads_source" type="select" label="Paired-end FASTQ input mode" help="Provide paired-end FASTQ files as a paired dataset collection or as individual forward/reverse pairs.">
+                <option value="collection" selected="true">Paired dataset collection (list:paired)</option>
+                <option value="individual">Individual forward/reverse FASTQ pairs</option>
+            </param>
+            <when value="collection">
+                <param name="paired_reads" type="data_collection" collection_type="list:paired" format="fastqsanger,fastqsanger.gz" label="Paired-end sequencing reads" help="Element identifiers are used as FASTQ base names (matching libraries.tsv or the input prefix)."/>
+            </when>
+            <when value="individual">
+                <repeat name="read_pairs" min="1" title="FASTQ read pair">
+                    <param name="fastq_base" type="text" value="" label="FASTQ base name" help="Base name matching libraries.tsv or the input prefix (without _R1/_R2 suffix).">
+                        <validator type="regex" message="FASTQ base name must be non-empty and contain only alphanumeric characters, dots, underscores, or hyphens.">^[A-Za-z0-9._-]+$</validator>
+                    </param>
+                    <param name="r1" type="data" format="fastqsanger,fastqsanger.gz" label="Forward reads (R1)"/>
+                    <param name="r2" type="data" format="fastqsanger,fastqsanger.gz" label="Reverse reads (R2)"/>
+                </repeat>
+            </when>
+        </conditional>
+        <conditional name="design_mode">
+            <param name="mode" type="select" label="Experimental design configuration" help="Either supply a 4-column barcodes.tsv and input prefix (auto-generating libraries.tsv and groups.tsv via minute init), or supply libraries.tsv and groups.tsv directly.">
+                <option value="barcodes" selected="true">Barcodes table (minute init)</option>
+                <option value="explicit">Explicit libraries.tsv and groups.tsv</option>
+            </param>
+            <when value="barcodes">
+                <param name="barcodes_file" type="data" format="tabular" label="Barcodes table (barcodes.tsv)" help="4-column tab-separated file: condition, replicate_id, barcode, reference."/>
+                <param name="input_prefix" type="text" value="" label="Input control FASTQ base prefix" help="FASTQ base name of the input control library (matches --input in minute init).">
+                    <validator type="regex" message="Input prefix must be non-empty and contain only alphanumeric characters, dots, underscores, or hyphens.">^[A-Za-z0-9._-]+$</validator>
+                </param>
+            </when>
+            <when value="explicit">
+                <param name="libraries_file" type="data" format="tabular" label="Libraries table (libraries.tsv)" help="4-column tab-separated file: sample_name, replicate_id, barcode (or '.' for direct), fastq_base_name."/>
+                <param name="groups_file" type="data" format="tabular" label="Groups table (groups.tsv)" help="5-column tab-separated file: treatment_sample, replicate_id (or 'pooled'), control_sample, scaling_group, reference_name."/>
+            </when>
+        </conditional>
+        <repeat name="references" min="1" title="Reference Genome">
+            <param name="ref_name" type="text" value="ref" label="Reference identifier" help="Identifier matching the reference column in barcodes.tsv or groups.tsv.">
+                <validator type="regex" message="Reference identifier must contain only alphanumeric characters, underscores, or hyphens.">^[A-Za-z0-9_-]+$</validator>
+            </param>
+            <conditional name="reference_source">
+                <param name="source" type="select" label="Reference genome source">
+                    <option value="history" selected="true">Use a FASTA genome from history</option>
+                    <option value="cached">Use a built-in reference genome</option>
+                </param>
+                <when value="history">
+                    <param name="fasta" type="data" format="fasta,fasta.gz" label="Reference FASTA"/>
+                </when>
+                <when value="cached">
+                    <param name="fasta" type="select" label="Built-in reference FASTA">
+                        <options from_data_table="all_fasta">
+                            <validator type="no_options" message="No built-in FASTA genomes are available."/>
+                        </options>
+                    </param>
+                    <param name="bowtie2_index" type="select" optional="true" label="Built-in Bowtie2 index (optional)" help="Required for Bowtie2 alignment if available; otherwise bowtie2-build will be run from the FASTA.">
+                        <options from_data_table="bowtie2_indexes"/>
+                    </param>
+                </when>
+            </conditional>
+            <param name="exclude_bed" type="data" format="bed" optional="true" label="Exclude regions BED (optional)" help="Genomic regions to exclude from final BAMs and effective genome size calculation."/>
+        </repeat>
+        <conditional name="target_cond">
+            <param name="target_rule" type="select" label="Workflow target rule" help="Select which Snakemake target rule minute should execute.">
+                <option value="final" selected="true">final — full pipeline (unscaled + scaled bigWigs, BAMs, scaling plots, MultiQC)</option>
+                <option value="full">full — default pipeline plus deepTools plotFingerprint QC</option>
+                <option value="quick">quick — scaled bigWigs for treatments and unscaled bigWigs for controls only</option>
+                <option value="mapq_bigwigs">mapq_bigwigs — default pipeline plus MAPQ-filtered bigWigs</option>
+                <option value="pooled_only">pooled_only — bigWigs only for pooled replicates</option>
+                <option value="pooled_only_minimal">pooled_only_minimal — bigWigs only for pooled replicates in groups.tsv</option>
+                <option value="no_bigwigs">no_bigwigs — skip bigWig generation (BAMs, scaling, MultiQC only)</option>
+                <option value="no_scaling">no_scaling — skip scaling stats/plots (unscaled bigWigs and MultiQC only)</option>
+            </param>
+            <when value="final"/>
+            <when value="full"/>
+            <when value="quick"/>
+            <when value="mapq_bigwigs">
+                <param name="mapping_quality_bigwig" type="integer" value="20" min="0" label="Minimum mapping quality for MAPQ-filtered bigWigs" help="Reads with MAPQ lower than this threshold are excluded from *.mapq.bw tracks."/>
+            </when>
+            <when value="pooled_only"/>
+            <when value="pooled_only_minimal"/>
+            <when value="no_bigwigs"/>
+            <when value="no_scaling"/>
+        </conditional>
+        <conditional name="aligner_cond">
+            <param name="aligner" type="select" label="Aligner">
+                <option value="bowtie2" selected="true">Bowtie2</option>
+                <option value="strobealign">strobealign</option>
+            </param>
+            <when value="bowtie2">
+                <param name="bowtie2_mode" type="select" label="Bowtie2 alignment preset">
+                    <option value="fast" selected="true">fast</option>
+                    <option value="fast-local">fast-local</option>
+                    <option value="sensitive">sensitive</option>
+                    <option value="sensitive-local">sensitive-local</option>
+                    <option value="very-sensitive">very-sensitive</option>
+                </param>
+            </when>
+            <when value="strobealign"/>
+        </conditional>
+        <param name="umi_length" type="integer" value="8" min="0" label="UMI length" help="Number of UMI bases at the 5' end of R1 before the sample barcode."/>
+        <param name="fragment_size" type="integer" value="150" min="1" label="Fallback fragment size" help="Fragment size used for bigWig read extension and scaling if insert size estimation is unavailable."/>
+        <param name="max_barcode_errors" type="integer" value="1" min="0" label="Maximum barcode mismatches" help="Maximum allowed errors when demultiplexing sample barcodes with cutadapt."/>
+        <param name="mapping_quality" type="integer" value="0" min="0" label="Minimum mapping quality filter" help="Minimum MAPQ threshold applied before deduplication (0 disables MAPQ filtering)."/>
+        <param name="output_demultiplexed" type="boolean" checked="false" label="Output demultiplexed FASTQ collections" help="Emit forward and reverse demultiplexed FASTQ collections in the history."/>
+    </inputs>
+    <outputs>
+        <data name="multiqc_report" format="html" label="${tool.name} MultiQC report on ${on_string}"/>
+        <collection name="final_bams" type="list" label="${tool.name} BAMs on ${on_string}">
+            <discover_datasets pattern="(?P&lt;designation&gt;.+)\.bam$" directory="work/final/bam" format="bam"/>
+        </collection>
+        <collection name="bigwigs" type="list" label="${tool.name} bigWigs on ${on_string}">
+            <filter>target_cond['target_rule'] != 'no_bigwigs'</filter>
+            <discover_datasets pattern="(?P&lt;designation&gt;.+)\.bw$" directory="work/final/bigwig" format="bigwig"/>
+        </collection>
+        <collection name="demultiplexed_r1" type="list" label="${tool.name} demultiplexed R1 FASTQs on ${on_string}">
+            <filter>output_demultiplexed</filter>
+            <discover_datasets pattern="(?P&lt;designation&gt;.+)_R1\.fastq\.gz$" directory="work/final/demultiplexed" format="fastqsanger.gz"/>
+        </collection>
+        <collection name="demultiplexed_r2" type="list" label="${tool.name} demultiplexed R2 FASTQs on ${on_string}">
+            <filter>output_demultiplexed</filter>
+            <discover_datasets pattern="(?P&lt;designation&gt;.+)_R2\.fastq\.gz$" directory="work/final/demultiplexed" format="fastqsanger.gz"/>
+        </collection>
+        <data name="scaling_info" format="tabular" from_work_dir="work/reports/scalinginfo.txt" label="${tool.name} scaling info on ${on_string}">
+            <filter>target_cond['target_rule'] != 'no_scaling'</filter>
+        </data>
+        <data name="stats_summary" format="tabular" from_work_dir="work/reports/stats_summary.txt" label="${tool.name} replicate stats summary on ${on_string}"/>
+        <data name="pooled_stats_summary" format="tabular" from_work_dir="work/reports/pooled_stats_summary.txt" label="${tool.name} pooled stats summary on ${on_string}"/>
+        <collection name="scaling_plots" type="list" label="${tool.name} scaling plots on ${on_string}">
+            <filter>target_cond['target_rule'] != 'no_scaling'</filter>
+            <discover_datasets pattern="(?P&lt;designation&gt;.+)\.png$" directory="work/reports" format="png"/>
+        </collection>
+    </outputs>
+    <tests>
+        <!-- Test 1: Explicit libraries.tsv + groups.tsv, Bowtie2, exclude BED, final target -->
+        <test expect_num_outputs="7">
+            <conditional name="reads_input">
+                <param name="reads_source" value="individual"/>
+                <repeat name="read_pairs">
+                    <param name="fastq_base" value="IN_SL_CTR_rep1"/>
+                    <param name="r1" value="IN_SL_CTR_rep1_R1.fastq.gz" ftype="fastqsanger.gz"/>
+                    <param name="r2" value="IN_SL_CTR_rep1_R2.fastq.gz" ftype="fastqsanger.gz"/>
+                </repeat>
+                <repeat name="read_pairs">
+                    <param name="fastq_base" value="testdata-H3K4m3"/>
+                    <param name="r1" value="testdata-H3K4m3_R1.fastq.gz" ftype="fastqsanger.gz"/>
+                    <param name="r2" value="testdata-H3K4m3_R2.fastq.gz" ftype="fastqsanger.gz"/>
+                </repeat>
+            </conditional>
+            <conditional name="design_mode">
+                <param name="mode" value="explicit"/>
+                <param name="libraries_file" value="libraries.tsv" ftype="tabular"/>
+                <param name="groups_file" value="groups.tsv" ftype="tabular"/>
+            </conditional>
+            <repeat name="references">
+                <param name="ref_name" value="mini"/>
+                <conditional name="reference_source">
+                    <param name="source" value="history"/>
+                    <param name="fasta" value="ref1.fa.gz" ftype="fasta.gz"/>
+                </conditional>
+                <param name="exclude_bed" value="exclude1.bed" ftype="bed"/>
+            </repeat>
+            <conditional name="target_cond">
+                <param name="target_rule" value="final"/>
+            </conditional>
+            <conditional name="aligner_cond">
+                <param name="aligner" value="bowtie2"/>
+                <param name="bowtie2_mode" value="fast"/>
+            </conditional>
+            <param name="umi_length" value="6"/>
+            <param name="fragment_size" value="150"/>
+            <param name="max_barcode_errors" value="1"/>
+            <param name="output_demultiplexed" value="false"/>
+            <output name="multiqc_report" ftype="html">
+                <assert_contents>
+                    <has_text text="MultiQC"/>
+                    <has_text text="H3K4m3_SL_CTR"/>
+                </assert_contents>
+            </output>
+            <output_collection name="final_bams" type="list" count="5">
+                <element name="H3K4m3_SL_CTR_pooled.mini" ftype="bam">
+                    <assert_contents>
+                        <has_size min="1000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+            <output_collection name="bigwigs" type="list" count="8">
+                <element name="H3K4m3_SL_CTR_pooled.mini.scaled" ftype="bigwig">
+                    <assert_contents>
+                        <has_size min="1000"/>
+                    </assert_contents>
+                </element>
+                <element name="H3K4m3_SL_CTR_pooled.mini.unscaled" ftype="bigwig">
+                    <assert_contents>
+                        <has_size min="1000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+            <output name="scaling_info" ftype="tabular">
+                <assert_contents>
+                    <has_n_lines n="4"/>
+                    <has_n_columns n="9"/>
+                    <has_text text="H3K4m3_SL_CTR_pooled.mini"/>
+                </assert_contents>
+            </output>
+            <output name="stats_summary" ftype="tabular">
+                <assert_contents>
+                    <has_n_lines n="4"/>
+                    <has_text text="H3K4m3_SL_CTR_rep1.mini"/>
+                </assert_contents>
+            </output>
+            <output name="pooled_stats_summary" ftype="tabular">
+                <assert_contents>
+                    <has_n_lines n="3"/>
+                    <has_text text="H3K4m3_SL_CTR_pooled.mini"/>
+                </assert_contents>
+            </output>
+            <output_collection name="scaling_plots" type="list" count="4">
+                <element name="scaling_barplot" ftype="png">
+                    <assert_contents>
+                        <has_size min="1000"/>
+                    </assert_contents>
+                </element>
+                <element name="barcode_representation" ftype="png">
+                    <assert_contents>
+                        <has_size min="1000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <!-- Test 2: Barcodes mode (minute init), paired collection, strobealign, mapq_bigwigs, demux outputs -->
+        <test expect_num_outputs="9">
+            <conditional name="reads_input">
+                <param name="reads_source" value="collection"/>
+                <param name="paired_reads">
+                    <collection type="list:paired">
+                        <element name="testdata-Inp">
+                            <collection type="paired">
+                                <element name="forward" value="testdata-Inp_R1.fastq.gz" ftype="fastqsanger.gz"/>
+                                <element name="reverse" value="testdata-Inp_R2.fastq.gz" ftype="fastqsanger.gz"/>
+                            </collection>
+                        </element>
+                        <element name="testdata-H3K4m3">
+                            <collection type="paired">
+                                <element name="forward" value="testdata-H3K4m3_R1.fastq.gz" ftype="fastqsanger.gz"/>
+                                <element name="reverse" value="testdata-H3K4m3_R2.fastq.gz" ftype="fastqsanger.gz"/>
+                            </collection>
+                        </element>
+                    </collection>
+                </param>
+            </conditional>
+            <conditional name="design_mode">
+                <param name="mode" value="barcodes"/>
+                <param name="barcodes_file" value="barcodes.tsv" ftype="tabular"/>
+                <param name="input_prefix" value="testdata-Inp"/>
+            </conditional>
+            <repeat name="references">
+                <param name="ref_name" value="mini"/>
+                <conditional name="reference_source">
+                    <param name="source" value="history"/>
+                    <param name="fasta" value="ref1.fa.gz" ftype="fasta.gz"/>
+                </conditional>
+            </repeat>
+            <conditional name="target_cond">
+                <param name="target_rule" value="mapq_bigwigs"/>
+                <param name="mapping_quality_bigwig" value="20"/>
+            </conditional>
+            <conditional name="aligner_cond">
+                <param name="aligner" value="strobealign"/>
+            </conditional>
+            <param name="umi_length" value="6"/>
+            <param name="fragment_size" value="150"/>
+            <param name="max_barcode_errors" value="1"/>
+            <param name="output_demultiplexed" value="true"/>
+            <output name="multiqc_report" ftype="html">
+                <assert_contents>
+                    <has_text text="MultiQC"/>
+                    <has_text text="testdata-H3K4m3_SL_CTR"/>
+                </assert_contents>
+            </output>
+            <output_collection name="final_bams" type="list" count="4">
+                <element name="testdata-H3K4m3_SL_CTR_pooled.mini" ftype="bam">
+                    <assert_contents>
+                        <has_size min="1000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+            <output_collection name="bigwigs" type="list" count="12">
+                <element name="testdata-H3K4m3_SL_CTR_pooled.mini.scaled" ftype="bigwig">
+                    <assert_contents>
+                        <has_size min="1000"/>
+                    </assert_contents>
+                </element>
+                <element name="testdata-H3K4m3_SL_CTR_pooled.mini.scaled.mapq" ftype="bigwig">
+                    <assert_contents>
+                        <has_size min="1000"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+            <output_collection name="demultiplexed_r1" type="list" count="2">
+                <element name="testdata-H3K4m3_SL_CTR_rep1" ftype="fastqsanger.gz">
+                    <assert_contents>
+                        <has_size min="100"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+            <output_collection name="demultiplexed_r2" type="list" count="2">
+                <element name="testdata-Inp_SL_CTR_rep1" ftype="fastqsanger.gz">
+                    <assert_contents>
+                        <has_size min="100"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+            <output name="scaling_info" ftype="tabular">
+                <assert_contents>
+                    <has_n_lines n="3"/>
+                    <has_n_columns n="9"/>
+                </assert_contents>
+            </output>
+            <output name="stats_summary" ftype="tabular">
+                <assert_contents>
+                    <has_n_lines n="3"/>
+                </assert_contents>
+            </output>
+            <output name="pooled_stats_summary" ftype="tabular">
+                <assert_contents>
+                    <has_n_lines n="3"/>
+                </assert_contents>
+            </output>
+            <output_collection name="scaling_plots" type="list" count="4"/>
+        </test>
+    </tests>
+    <help format="markdown"><![CDATA[
+**What it does**
+
+`minute` is a Snakemake-based primary analysis workflow for MINUTE-ChIP (Multiplexed Indexed Unique-molecule T7-amplified ChIP-seq) datasets. Starting from paired-end, barcoded, UMI-tagged FASTQ files and experimental metadata, it executes:
+
+1. Input quality control (`FastQC`)
+2. UMI extraction and adapter/poly-T contamination removal (`cutadapt`)
+3. Barcode demultiplexing (`cutadapt`)
+4. Paired-end alignment (`bowtie2` or `strobealign`) and optional MAPQ filtering (`samtools`)
+5. UMI-aware duplicate marking (`je-suite` / `picard`) and optional blacklist filtering (`bedtools`)
+6. Replicate pooling (`samtools`) and quantitative input-normalized bigWig track generation (`deepTools`)
+7. Scaling statistics, summary barplots (`R`), and a `MultiQC` report
+
+-----
+
+**Inputs**
+
+- **Paired-end sequencing reads**: Either a `list:paired` dataset collection (where element identifiers serve as FASTQ base names) or individual R1/R2 pairs with explicit FASTQ base names.
+- **Experimental design configuration**:
+  - **Barcodes table (`minute init`)**: A 4-column tabular file (`condition`, `replicate_id`, `barcode`, `reference`) plus the FASTQ base prefix of the input control library. `minute init` automatically generates `libraries.tsv` and `groups.tsv`.
+  - **Explicit `libraries.tsv` and `groups.tsv`**:
+    - `libraries.tsv` (4 columns): `sample_name`, `replicate_id`, `barcode` (or `.` to skip demultiplexing), `fastq_base_name`.
+    - `groups.tsv` (5 columns): `treatment_sample`, `replicate_id` (or `pooled`), `control_sample`, `scaling_group`, `reference_name`.
+- **Reference genomes**: One or more reference FASTAs (either from history or built-in) with identifiers matching `barcodes.tsv` or `groups.tsv`, plus an optional BED file of regions to exclude.
+- **Workflow target rule**: Choose `final` (default), `full` (adds `plotFingerprint`), `quick` (scaled treatments and unscaled controls only), `mapq_bigwigs` (adds MAPQ-filtered bigWigs), `pooled_only`, `pooled_only_minimal`, `no_bigwigs`, or `no_scaling`.
+
+-----
+
+**Outputs**
+
+- **MultiQC report**: Aggregated QC report across FastQC, cutadapt, alignment, deduplication, insert sizes, and scaling metrics.
+- **BAMs**: Final deduplicated (and optionally blacklist-filtered and pooled) BAM files.
+- **bigWigs**: Unscaled RPGC-normalized and quantitative input-scaled bigWig tracks (omitted for `no_bigwigs`).
+- **Scaling info and plots**: Quantitative scaling factors (`scalinginfo.txt`) and summary barplots/barcode representation plots (omitted for `no_scaling`).
+- **Replicate and pooled stats summaries**: Tabular QC summaries (`stats_summary.txt` and `pooled_stats_summary.txt`).
+- **Demultiplexed FASTQ collections** (optional): R1 and R2 demultiplexed FASTQs.
+    ]]></help>
+    <expand macro="citations"/>
+</tool>
