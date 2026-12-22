@@ -1,5 +1,6 @@
 """Reading and checking the input tables, and turning them into one graph."""
 
+import gzip
 import sys
 
 import numpy as np
@@ -16,9 +17,11 @@ def fail(message):
 
 
 def read_table(path, ext, what, **kwargs):
-    """Galaxy 'csv' is comma separated; everything else ('tabular', 'tsv') uses tabs."""
+    """Read a Galaxy table using its datatype, since job paths may lack extensions."""
     sep, other = (",", "\t") if ext == "csv" else ("\t", ",")
-    with open(path) as f:
+    compressed = ext == "tabular.gz"
+    opener = gzip.open if compressed else open
+    with opener(path, "rt") as f:
         first_line = f.readline()
     if not first_line.strip():
         fail(f"the {what} is empty")
@@ -29,7 +32,9 @@ def read_table(path, ext, what, **kwargs):
             f"Change its datatype to {datatype} (pencil icon > Datatypes)."
         )
     try:
-        return pd.read_csv(path, sep=sep, **kwargs)
+        return pd.read_csv(
+            path, sep=sep, compression="gzip" if compressed else None, **kwargs
+        )
     except pd.errors.ParserError as error:
         fail(f"cannot read the {what}: {error}")
 
