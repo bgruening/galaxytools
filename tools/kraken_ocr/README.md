@@ -1,5 +1,23 @@
 # Kraken-OCR Suite
 
+## Processing image collections
+
+Both example workflows take a list of single-page images and a recognition model.
+They produce a list of PAGE XML files.
+
+- [Parallel](workflows/Kraken_OCR_Parallel.ga) maps all three tools over the list.
+  Galaxy schedules a separate job for each page at each stage. The job runner
+  determines how many can run concurrently.
+- [Batch](workflows/Kraken_OCR_Batch.ga) runs Binarize, Segment and OCR once each.
+  Binarize and Segment preserve the list order and identifiers. Zip collections
+  pairs each PNG (forward) with its segmentation (reverse) for OCR.
+  Kraken processes the pages sequentially within each job. A single failure
+  stops that batch.
+
+Both workflows default to neural baseline segmentation. To use the legacy box
+segmenter, select it in Segment and connect the binarized images to its input.
+Use the same input method as before when switching segmenters.
+
 ## Configuration for Galaxy Administrators
 
 ### Enabling of GPU Processing for Segmentation and OCR
