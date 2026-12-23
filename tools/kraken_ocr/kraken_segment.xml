@@ -3,29 +3,41 @@
     <macros>
         <import>macros.xml</import>
         <import>macros_for_testing.xml</import>
+        <token name="@CHANNEL_ERROR@">The legacy box segmenter requires a single-channel image. Kraken Binarize may skip two-colour RGB images. Convert the image to a 1-bit monochrome PNG or TIFF, or use the neural baseline segmenter.</token>
+        <token name="@BINARIZATION_ERROR@">The legacy box segmenter requires a binarized image with at most two values. Please run Kraken Binarize first.</token>
     </macros>
-    <expand macro="requirements"/>
+    <expand macro="requirements">
+        <requirement type="package" version="7.1.2_31">imagemagick</requirement>
+    </expand>
     <expand macro="creators"/>
     <command detect_errors="exit_code"><![CDATA[
+        #set $inputs = $segmenter.input_source
         #set $native_out_ext = 'json'
         @SET_OUTPUT_EXTENSION@
-        @REJECT_MULTIPAGE_TIFF_BASED_ON_FILE_METADATA@
-        @CREATE_SYMLINKS@
+        @STAGE_IMAGES@
         #if $segmenter.type == 'baseline' and $segmenter.model_source.source == "history"
             #set $model_name = str($segmenter.model_source.model.name)
             ln -s '$segmenter.model_source.model' '$model_name' &&
         #end if
         #if $segmenter.type == 'boxes'
-            #if $image.ext == 'pdf'
-                echo "The legacy box segmenter requires a binarized image input. PDF input seems to be not supported with the legacy box segmenter since its fails even for 1-bit bilevel PDFs. Please extract the PDF pages to binarized PNG/TIFF images first, or use the neural baseline segmenter." >&2;
-                exit 1;
-            #else
-                colors=\$(identify -format "%k" 'input.${image.ext}') &&
-                if [ "\$colors" -gt 2 ]; then
-                    echo "The legacy box segmenter requires a binarized image, but there were \$colors colors detected. Please run Kraken Binarize first or use the neural baseline segmenter." >&2;
-                    exit 1;
-                fi &&
-            #end if
+            #for $i, $image in enumerate($images)
+                ## Older datasets and formats such as JPEG may lack scalar metadata.
+                #if str($image.metadata.channels).isdecimal() and int(str($image.metadata.channels)) > 1
+                    echo "@CHANNEL_ERROR@" >&2; exit 1;
+                #elif str($image.metadata.num_unique_values).isdecimal() and int(str($image.metadata.num_unique_values)) > 2
+                    echo "@BINARIZATION_ERROR@" >&2; exit 1;
+                #elif not str($image.metadata.channels).isdecimal() or not str($image.metadata.num_unique_values).isdecimal()
+                    properties=\$(identify -format "%k %[channels]" '$input_files[$i]') &&
+                    case "\$properties" in
+                        *" gray"|*" gray "*|*" lineargray"|*" lineargray "*) ;;
+                        *) echo "@CHANNEL_ERROR@" >&2; exit 1 ;;
+                    esac &&
+                    if [ "\${properties%% *}" -gt 2 ]; then
+                        echo "@BINARIZATION_ERROR@" >&2;
+                        exit 1;
+                    fi &&
+                #end if
+            #end for
         #end if
         @RUN_KRAKEN@ segment
             #if $segmenter.type == 'baseline'
@@ -49,8 +61,15 @@
             --input-pad '$input_pad'
     ]]></command>
     <expand macro="env_vars"/>
+    <configfiles>
+        <configfile name="collection_metadata"><![CDATA[
+#set $inputs = $segmenter.input_source
+#set $native_out_ext = 'json'
+@SET_OUTPUT_EXTENSION@
+@IMAGE_LIST_METADATA@
+        ]]></configfile>
+    </configfiles>
     <inputs>
-        <expand macro="input_param"/>
         <param name="output_format_flag" type="select" label="Output format">
             <option value="-a" selected="true">ALTO XML</option>
             <option value="-x">PageXML</option>
@@ -64,6 +83,7 @@
                 <option value="boxes">Legacy box segmenter (requires binarized input image)</option>
             </param>
             <when value="baseline">
+                <expand macro="image_source"/>
                 <conditional name="model_source">
                     <param name="source" type="select" label="Model source">
                         <option value="default" selected="true">Kraken internal stock model (BLLA base)</option>
@@ -80,6 +100,11 @@
                 </conditional>
             </when>
             <when value="boxes">
+                <expand macro="image_source" image_format="jpg,png,tiff" image_label="Binarized image" image_help="Use a single-channel, binarized image. For PDFs or colour images, use the neural baseline segmenter.">
+                    <!-- Galaxy records 0 channels for images without a channel axis. Leave missing or multi-series metadata to the runtime checks. -->
+                    <validator type="expression" message="@CHANNEL_ERROR@">not str(value.metadata.channels).isdecimal() or int(value.metadata.channels) &lt;= 1</validator>
+                    <validator type="expression" message="@BINARIZATION_ERROR@">not str(value.metadata.num_unique_values).isdecimal() or int(value.metadata.num_unique_values) &lt;= 2</validator>
+                </expand>
                 <!-- in kraken unbounded - tested manually: <1; >100 lines is empty or the processing time is very long -->
                 <param argument="--scale" type="float" optional="true" min="1" max="100" label="Layout analysis scale" help="Increase this to help with larger text structures; decrease it to adapt better to smaller text. Very low values may miss or fragment lines."/>
                 <!-- in kraken unbounded - tested manually: <1 does not make sense;  no real slowdown for larger values
@@ -108,13 +133,16 @@
             arbitrary decision to put 1000 as the maximum -->
         <param argument="--input-pad" type="integer" value="0" min="0" max="1000" label="Input image padding" help="Increase it to add more margin around the document before layout analysis; decrease it to keep the input closer to its original boundaries."/>
     </inputs>
-    <expand macro="segment_ocr_outputs" native_format="json" input_image="image"/>
+    <outputs provided_metadata_file="output_collection_metadata.json">
+        <expand macro="segment_ocr_outputs" native_format="json" input_image="segmenter['input_source']['image']" single_input="segmenter['input_source']['source'] == 'individual'"/>
+        <expand macro="batch_output" source="segmenter['input_source']"/>
+    </outputs>
     <tests>
         <test expect_num_outputs="1">
-            <param name="image" value="input.jpg" ftype="jpg"/>
             <param name="output_format_flag" value="-n"/>
             <conditional name="segmenter">
                 <param name="type" value="baseline"/>
+                <expand macro="individual_image" file="input.jpg" ftype="jpg"/>
             </conditional>
             <output name="output" ftype="json">
                 <assert_contents>
@@ -124,10 +152,10 @@
             </output>
         </test>
         <test expect_num_outputs="1">
-            <param name="image" value="input.jpg" ftype="jpg"/>
             <param name="output_format_flag" value="-a"/>
             <conditional name="segmenter">
                 <param name="type" value="baseline"/>
+                <expand macro="individual_image" file="input.jpg" ftype="jpg"/>
                 <expand macro="get_segmentation_model"/>
             </conditional>
             <output name="output" ftype="alto">
@@ -139,10 +167,10 @@
             </output>
         </test>
         <test expect_num_outputs="1">
-            <param name="image" value="input_2pages.pdf" ftype="pdf"/>
             <param name="output_format_flag" value="-n"/>
             <conditional name="segmenter">
                 <param name="type" value="baseline"/>
+                <expand macro="individual_image" file="input_2pages.pdf" ftype="pdf"/>
             </conditional>
             <output_collection name="pdf_output" type="list" count="2">
                 <element name="input.pdf_000000" ftype="json">
@@ -158,10 +186,10 @@
             </output_collection>
         </test>
         <test expect_num_outputs="1">
-            <param name="image" value="input_binarized.png" ftype="png"/>
             <param name="output_format_flag" value="-n"/>
             <conditional name="segmenter">
                 <param name="type" value="boxes"/>
+                <expand macro="individual_image" file="input_binarized.png" ftype="png"/>
                 <param name="scale" value="10"/>
                 <param name="maxcolseps" value="2"/>
                 <param name="colseps" value="--white_colseps"/>
@@ -170,6 +198,9 @@
             </conditional>
             <param name="text_direction" value="vertical-lr"/>
             <param name="input_pad" value="0"/>
+            <assert_command>
+                <has_text text="identify" n="0"/>
+            </assert_command>
             <output name="output" ftype="json">
                 <assert_contents>
                     <has_json_property_with_text property="type" text="bbox"/>
@@ -178,10 +209,10 @@
             </output>
         </test>
         <test expect_num_outputs="1">
-            <param name="image" value="input_binarized.png" ftype="png"/>
             <param name="output_format_flag" value="-a"/>
             <conditional name="segmenter">
                 <param name="type" value="boxes"/>
+                <expand macro="individual_image" file="input_binarized.png" ftype="png"/>
             </conditional>
             <output name="output" ftype="alto">
                 <assert_contents>
@@ -192,10 +223,10 @@
             </output>
         </test>
         <test expect_num_outputs="1">
-            <param name="image" value="input_binarized.png" ftype="png"/>
             <param name="output_format_flag" value="-h"/>
             <conditional name="segmenter">
                 <param name="type" value="boxes"/>
+                <expand macro="individual_image" file="input_binarized.png" ftype="png"/>
             </conditional>
             <output name="output" ftype="hocr">
                 <assert_contents>
@@ -204,26 +235,120 @@
             </output>
         </test>
         <test expect_failure="true">
-            <param name="image" value="input.jpg" ftype="jpg"/>
             <param name="output_format_flag" value="-n"/>
             <conditional name="segmenter">
                 <param name="type" value="boxes"/>
+                <expand macro="individual_image" file="input.tiff" ftype="tiff"/>
+            </conditional>
+        </test>
+        <!-- Two-color RGB input passes the color-count check but is not single-channel. -->
+        <test expect_failure="true">
+            <param name="output_format_flag" value="-n"/>
+            <conditional name="segmenter">
+                <param name="type" value="boxes"/>
+                <expand macro="individual_image" file="BT_16_04_1931_S3_binarized.png" ftype="png"/>
+            </conditional>
+        </test>
+        <test expect_failure="true">
+            <conditional name="segmenter">
+                <param name="type" value="baseline"/>
+                <expand macro="individual_image" file="lines_2pages.tiff" ftype="tiff"/>
             </conditional>
             <assert_stderr>
-                <has_text text="The legacy box segmenter requires a binarized image"/>
-                <has_text text="colors"/>
-                <has_text text="Please run Kraken Binarize first"/>
+                <has_text text="Detected 2 pages"/>
+            </assert_stderr>
+        </test>
+        <!-- Galaxy sets channels but leaves num_unique_values unset for grayscale JPEGs. -->
+        <test expect_num_outputs="1">
+            <param name="output_format_flag" value="-n"/>
+            <conditional name="segmenter">
+                <param name="type" value="boxes"/>
+                <expand macro="individual_image" file="fallback_bitonal.jpg" ftype="jpg"/>
+            </conditional>
+            <assert_command>
+                <has_text text="identify -format" n="1"/>
+            </assert_command>
+            <output name="output" ftype="json">
+                <assert_contents>
+                    <has_json_property_with_text property="type" text="bbox"/>
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_failure="true" expect_exit_code="1">
+            <param name="output_format_flag" value="-n"/>
+            <conditional name="segmenter">
+                <param name="type" value="boxes"/>
+                <expand macro="individual_image" file="fallback_grayscale.jpg" ftype="jpg"/>
+            </conditional>
+            <assert_command>
+                <has_text text="identify -format" n="1"/>
+            </assert_command>
+            <assert_stderr>
+                <has_text text="@BINARIZATION_ERROR@"/>
+            </assert_stderr>
+        </test>
+        <test expect_num_outputs="1">
+            <param name="output_format_flag" value="-x"/>
+            <conditional name="segmenter">
+                <param name="type" value="baseline"/>
+                <expand macro="image_batch" first="input.jpg" first_type="jpg" second="input.tiff" second_type="tiff"/>
+            </conditional>
+            <assert_command>
+                <has_text text="--input " n="2"/>
+            </assert_command>
+            <output_collection name="batch_output" type="list" count="2">
+                <element name="z-last" ftype="page.xml">
+                    <assert_contents>
+                        <has_text text="page_000000.jpg"/>
+                    </assert_contents>
+                </element>
+                <element name="a-first" ftype="page.xml">
+                    <assert_contents>
+                        <has_text text="page_000001.tiff"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <test expect_num_outputs="1">
+            <param name="output_format_flag" value="-x"/>
+            <conditional name="segmenter">
+                <param name="type" value="boxes"/>
+                <expand macro="image_batch" first="input_binarized.png" first_type="png" second="fallback_bitonal.jpg" second_type="jpg"/>
+            </conditional>
+            <assert_command>
+                <has_text text="--input " n="2"/>
+            </assert_command>
+            <output_collection name="batch_output" type="list" count="2">
+                <element name="z-last" ftype="page.xml">
+                    <assert_contents>
+                        <has_text text="page_000000.png"/>
+                    </assert_contents>
+                </element>
+                <element name="a-first" ftype="page.xml">
+                    <assert_contents>
+                        <has_text text="page_000001.jpg"/>
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <test expect_failure="true">
+            <param name="output_format_flag" value="-x"/>
+            <conditional name="segmenter">
+                <param name="type" value="boxes"/>
+                <expand macro="image_batch" first="input_binarized.png" first_type="png" second="BT_16_04_1931_S3_binarized.png" second_type="png"/>
+            </conditional>
+            <!-- Galaxy skips stderr assertions when input validation rejects the collection before submission. -->
+            <assert_stderr>
+                <has_text text="@CHANNEL_ERROR@"/>
             </assert_stderr>
         </test>
         <test expect_failure="true">
-            <param name="image" value="input_2pages.pdf" ftype="pdf"/>
-            <param name="output_format_flag" value="-n"/>
             <conditional name="segmenter">
                 <param name="type" value="boxes"/>
+                <expand macro="image_batch" first="input_binarized.png" first_type="png" second="fallback_grayscale.jpg" second_type="jpg"/>
             </conditional>
             <assert_stderr>
-                <has_text text="PDF input seems to be not supported with the legacy box segmenter"/>
-                <has_text text="1-bit bilevel PDFs"/>
+                <has_text text="@BINARIZATION_ERROR@"/>
             </assert_stderr>
         </test>
     </tests>
@@ -250,13 +375,23 @@ For model metadata, such as covered languages, scripts, and license information,
 consult Zenodo or [Kraken's model catalog](https://htrmopo.inria.fr).
 Please remember to cite the model you use.
 
-Next to it, kraken's legacy box segmenter is also available. However, it (a)
-expects binarized input and (b) does not support PDF input. 
+The legacy box segmenter requires a single-channel, binarized image.
+Use Kraken Binarize for grayscale scans with more than two shades.
+Kraken 7.3 skips binarization for [two-colour RGB images](https://github.com/mittagessen/kraken/issues/831),
+so even a black-and-white scan can retain three channels. Convert these
+images to 1-bit monochrome PNG or TIFF, or use the neural baseline segmenter.
+For PDFs, use the neural baseline segmenter or extract and binarize the pages first.
 
 **Important**
 
 The JSON output of the kraken segment command cannot be used as the
 input for the Kraken OCR command.
+
+**Processing a list of images**
+
+Choose *List of images* to run Kraken once for the entire list. Each output
+keeps its input identifier and position. A failed page stops the batch.
+Choose *Individual input* and map over a list to run independent jobs instead.
 
 **License**
 
