@@ -14,6 +14,7 @@
     <expand macro="python_requirements">
         <requirement type="package" version="4.0.1" >pydot</requirement>
         <requirement type="package" version="14.1.2" >graphviz</requirement>
+        <requirement type="package" version="1.6.0">mapie</requirement>
     </expand>
     <expand macro="macro_stdio" />
     <version_command>echo "@VERSION@"</version_command>
@@ -36,6 +37,23 @@
             --predicted_labels '$plotting_selection.infile_predicted'
             --plot_color '$plotting_selection.plot_color'
             --title '$plotting_selection.title'
+            #elif $plotting_selection.plot_type == 'prediction_intervals'
+                --estimator '$plotting_selection.infile_estimator'
+                --calibration_mode '$plotting_selection.calibration.mode'
+                --infile_test '$plotting_selection.calibration.infile_test'
+            
+                #if $plotting_selection.calibration.mode == 'auto'
+                    --infile_y_test '$plotting_selection.calibration.infile_y_test'
+                    --calibration_fraction $plotting_selection.calibration.calibration_fraction
+                    --random_state $plotting_selection.calibration.random_state
+                #else                    
+                    --infile1 '$plotting_selection.calibration.infile1'
+                    --infile2 '$plotting_selection.calibration.infile2'
+
+                    #if $plotting_selection.calibration.infile_y_test
+                        --infile_y_test '$plotting_selection.calibration.infile_y_test'
+                    #end if
+                #end if
             #end if
         ]]>
     </command>
@@ -52,6 +70,7 @@
                 <option value="feature_importances">Feature Importances plot</option>
                 <option value="keras_plot_model">keras plot model - plot configuration of a neural network model</option>
                 <option value="classification_confusion_matrix">Confusion matrix for classes</option>
+                <option value="prediction_intervals">Conformal Predicton</option>
             </param>
             <when value="learning_curve">
                 <param name="infile1" type="data" format="tabular" label="Select the dataset containing values for plotting learning curve." help="This dataset should be the output of tool model_validation->learning_curve." />
@@ -136,6 +155,37 @@
                     <option value="Spectral">Spectral</option>
                     <option value="winter">winter</option>
                 </param>
+            </when>
+            <when value = "prediction_intervals">
+                <param name="title" type="text" value="MAPIE Prediction Intervals" optional="true" label="Plot title" help="Enter a custom title for the prediction interval plot." />
+                <param name="infile_estimator" type="data" format="h5mlm" label="Trained estimator" />
+                 <conditional name="calibration">
+                    <param name="mode" type="select" label="Calibration method">
+                        <option value="auto" selected="true">Automatically split test dataset</option>
+                        <option value="manual">Provide separate calibration dataset</option>
+                    </param>
+                    <when value="auto">
+                        <param name="infile_test" type="data" format="tabular" label="Prediction features" />
+                        <param name="infile_y_test" type="data" format="tabular" label="True test values (y_test)" help="Used to evaluate prediction coverage." />
+                        <param name="calibration_fraction" type="float" value="0.5" min="0.1" max="0.9" label="Calibration fraction" help="Fraction of the dataset used for calibration. The remainder is used for evaluation." />
+                        <param name="random_state" type="integer" value="42" min="0" label="Random seed" help="Ensures reproducible dataset splitting." />
+                    </when>
+                    <when value="manual">
+                        <param name="infile1" type="data" format="tabular" label="Calibration features" />
+                        <param name="infile2" type="data" format="tabular" label="Calibration targets" />
+                        <param name="infile_test" type="data" format="tabular" label="Prediction features" />
+                        <param name="infile_y_test" type="data" format="tabular" optional="true" label="True test values (y_test)" help="Optional. Used to evaluate prediction coverage." />
+                    </when>
+                </conditional>
+                <param name="confidence_level" type="float" value="0.9" min="0.01" max="0.99" label="Confidence Level" help="Choose a confidence level between 0.01 and 0.99 (1% to 99%)." />
+                <param name="plot_format" type="hidden" value="html" />
+                <section name="advanced" title="Advanced Options" expanded="false">
+                    <param name="conformal_method" type="select" label="Conformal method">
+                        <option value="split" selected="true">Split-Conformal (default)</option>
+                        <option value="cross">Cross-Conformal</option>
+                    </param>
+                    <param name="cv_folds" type="integer" value="3" min="2" label="Number of cross-validation folds" help="Only used for Cross-Conformal. More folds increase computation time." />
+                </section>
             </when>
         </conditional>
     </inputs>
@@ -263,6 +313,108 @@
                     <has_image_width width="875" delta="0" />
                     <has_image_height height="875" delta="0" />
                     <has_image_mean_intensity channel="0" min="1" max="250" />
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="1">
+            <conditional name="plotting_selection">
+                <param name="plot_type" value="prediction_intervals" />
+                <param name="infile_estimator" value="reg100_ridge.h5mlm" ftype="h5mlm" />
+                <conditional name="calibration">
+                    <param name="mode" value="manual" />
+                    <param name="infile1" value="reg100_X_cal.tabular" ftype="tabular" />
+                    <param name="infile2" value="reg100_y_cal.tabular" ftype="tabular" />
+                    <param name="infile_test" value="reg100_X_test.tabular" ftype="tabular" />
+                    <param name="infile_y_test" value="reg100_y_test.tabular" ftype="tabular" />
+                </conditional>
+                <param name="confidence_level" value="0.9" />
+            </conditional>
+            <output name="output" ftype="html">
+                <assert_contents>
+                    <has_text text="90% Prediction Interval" />
+                    <has_text text="Predicted Values" />
+                    <has_text text="Actual Values" />
+                    <has_text text="Empirical Coverage: 86.0%" />
+                    <has_text text="Mean Interval Width: 7.32" />
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="1">
+            <conditional name="plotting_selection">
+                <param name="plot_type" value="prediction_intervals" />
+                <param name="infile_estimator" value="reg100_ridge.h5mlm" ftype="h5mlm" />
+                <conditional name="calibration">
+                    <param name="mode" value="manual" />
+                    <param name="infile1" value="reg100_X_cal.tabular" ftype="tabular" />
+                    <param name="infile2" value="reg100_y_cal.tabular" ftype="tabular" />
+                    <param name="infile_test" value="reg100_X_test.tabular" ftype="tabular" />
+                    <param name="infile_y_test" value="reg100_y_test.tabular" ftype="tabular" />
+                </conditional>
+                <param name="confidence_level" value="0.9" />
+
+                <section name="advanced">
+                    <param name="conformal_method" value="cross" />
+                    <param name="cv_folds" value="4" />
+                </section>
+            </conditional>
+            <output name="output" ftype="html">
+                <assert_contents>
+                    <has_text text="90% Prediction Interval" />
+                    <has_text text="Predicted Values" />
+                    <has_text text="Actual Values" />
+                    <has_text text="Empirical Coverage: 93.0%" />
+                    <has_text text="Mean Interval Width: 8.25" />
+                </assert_contents>
+            </output>
+        </test>
+         <test expect_num_outputs="1">
+            <conditional name="plotting_selection">
+                <param name="plot_type" value="prediction_intervals" />
+                <param name="infile_estimator" value="cls100_gaussiannb.h5mlm" ftype="h5mlm" />
+                <conditional name="calibration">
+                    <param name="mode" value="manual" />
+                    <param name="infile1" value="cls100_X_cal.tabular" ftype="tabular" />
+                    <param name="infile2" value="cls100_y_cal.tabular" ftype="tabular" />
+                    <param name="infile_test" value="cls100_X_test.tabular" ftype="tabular" />
+                    <param name="infile_y_test" value="cls100_y_test.tabular" ftype="tabular" />
+                </conditional>
+                <param name="confidence_level" value="0.9" />
+            </conditional>
+            <output name="output" ftype="html">
+                <assert_contents>
+                    <has_text text="Prediction Sets" />
+                    <has_text text="Predicted Classes" />
+                    <has_text text="Actual Classes" />
+                    <has_text text="Empirical Coverage: 95.0%" />
+                    <has_text text="Mean Prediction Set Size: 1.49" />
+                </assert_contents>
+            </output>
+        </test>
+        <test expect_num_outputs="1">
+            <conditional name="plotting_selection">
+                <param name="plot_type" value="prediction_intervals" />
+                <param name="infile_estimator" value="cls100_gaussiannb.h5mlm" ftype="h5mlm" />
+                <conditional name="calibration">
+                    <param name="mode" value="manual" />
+                    <param name="infile1" value="cls100_X_cal.tabular" ftype="tabular" />
+                    <param name="infile2" value="cls100_y_cal.tabular" ftype="tabular" />
+                    <param name="infile_test" value="cls100_X_test.tabular" ftype="tabular" />
+                    <param name="infile_y_test" value="cls100_y_test.tabular" ftype="tabular" />
+                </conditional>
+                <param name="confidence_level" value="0.9" />
+
+                <section name="advanced">
+                    <param name="conformal_method" value="cross" />
+                    <param name="cv_folds" value="4" />
+                </section>
+            </conditional>
+            <output name="output" ftype="html">
+                <assert_contents>
+                    <has_text text="Prediction Sets" />
+                    <has_text text="Predicted Classes" />
+                    <has_text text="Actual Classes" />
+                    <has_text text="Empirical Coverage: 97.0%" />
+                    <has_text text="Mean Prediction Set Size: 1.59" />
                 </assert_contents>
             </output>
         </test>
