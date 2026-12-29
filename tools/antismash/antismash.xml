@@ -78,6 +78,11 @@
         ## copy all content to html folder
         cp input_tempfile/index.html '${html}' 2> /dev/null &&
         cp -r input_tempfile/* '${htmloutputfolder}'
+
+        #if 'regions' in str($outputs).split(',')
+            ## after the copies, so a failure here still leaves the HTML report
+            && python '$__tool_directory__/antismash_regions.py' input_tempfile/input_tempfile.json '$regions'
+        #end if
 ]]>
     </command>
     <inputs>
@@ -174,6 +179,7 @@
             <option value="embl">EMBL files</option>
             <option value="gb">GenBank files</option>
             <option value="genecluster_tabular">Gene clusters</option>
+            <option value="regions">Regions table</option>
             <option value="log">Log file</option>
         </param>
 
@@ -196,14 +202,25 @@
             <filter>'all' in outputs</filter>
         </collection>
         <data format="html" name="html" label="${tool.name} on ${on_string}: HTML report" />
+        <data format="tabular" name="regions" label="${tool.name} on ${on_string}: regions">
+            <filter>'regions' in outputs</filter>
+        </data>
         <data format="txt" name="log" label="${tool.name} on ${on_string}: log file">
             <filter>'log' in outputs</filter>
         </data>
     </outputs>
     <tests>
-        <test expect_num_outputs="1">
+        <test expect_num_outputs="2">
             <param name="infile" value="sequence.fasta"/>
+            <param name="outputs" value="html,regions"/>
             <output name="html" file="index.html"/>
+            <output name="regions" ftype="tabular">
+                <assert_contents>
+                    <has_line line="record&#9;region&#9;start&#9;end&#9;type&#9;contig_edge&#9;most_similar_known_cluster&#9;known_cluster_type&#9;mibig_accession&#9;similarity_percent"/>
+                    <has_line line="ARBH01000003.1&#9;1&#9;1&#9;3500&#9;T1PKS&#9;True&#9;&#9;&#9;&#9;"/>
+                    <has_n_lines n="2"/>
+                </assert_contents>
+            </output>
         </test>
         <test expect_num_outputs="2">
             <param name="infile" value="sequence.gb"/>
@@ -225,14 +242,14 @@
             </output>
         </test>
 
-    <test expect_num_outputs="3">
+    <test expect_num_outputs="4">
         <param name="infile" value="sequence_long.fasta"/>
         <param name="genefinding_gff3" value="annotation.gff3"/>
         <param name="fullhmmer" value="true"/>
         <param name="cc_mibig" value="true"/>
         <param name="pfam2go" value="true"/>
         <param name="rre" value="true"/>
-        <param name="outputs" value="html,gb,log"/>
+        <param name="outputs" value="html,gb,log,regions"/>
         <section name="advanced_options">
             <param name="minlength" value="1000"/>
             <param name="hmmdetection_strictness" value="strict"/>
@@ -247,6 +264,13 @@
         <output name="html" file="index.3.html" ftype="html">
             <assert_contents>
                 <has_text text="No results found on input"/>
+            </assert_contents>
+        </output>
+        <!-- no region found: header only -->
+        <output name="regions" ftype="tabular">
+            <assert_contents>
+                <has_line line="record&#9;region&#9;start&#9;end&#9;type&#9;contig_edge&#9;most_similar_known_cluster&#9;known_cluster_type&#9;mibig_accession&#9;similarity_percent"/>
+                <has_n_lines n="1"/>
             </assert_contents>
         </output>
         <output name="log">
@@ -273,6 +297,21 @@
                 <param name="file" value="harmonize.json"/>
             </section>
             <output name="html" file="index.5.html"/>
+        </test>
+        <!-- KnownClusterBlast hit. The record is named after a MIBiG accession, so antiSMASH skips that entry,
+             as it does in the HTML report. The CDS translations are the BGC0000853 proteins from
+             antiSMASH's KnownClusterBlast database, back-translated; the spacers are random. -->
+        <test expect_num_outputs="2">
+            <param name="infile" value="ectoine_BGC0000853.gbk" ftype="genbank"/>
+            <param name="cb_subclusters" value="false"/>
+            <param name="outputs" value="html,regions"/>
+            <output name="regions" ftype="tabular">
+                <assert_contents>
+                    <has_line line="record&#9;region&#9;start&#9;end&#9;type&#9;contig_edge&#9;most_similar_known_cluster&#9;known_cluster_type&#9;mibig_accession&#9;similarity_percent"/>
+                    <has_line line="BGC0000853.1&#9;1&#9;1&#9;4187&#9;ectoine&#9;True&#9;ectoine&#9;Other&#9;BGC0000852&#9;66"/>
+                    <has_n_lines n="2"/>
+                </assert_contents>
+            </output>
         </test>
     </tests>
     <help>
@@ -309,6 +348,15 @@ In the upper right, a small list of buttons offers further functionality. The ho
 The question-mark button will get you to this help page. The exclamation-mark button leads to a page explaining about antiSMASH.
 The downward-pointing arrow will open a menu offering to download the complete set of results from the antiSMASH run, a summary Excel file and to the summary EMBL/GenBank output file.
 The EMBL/GenBank file can be viewed in a genome browser such as Artemis.
+
+The optional *Regions table* output lists every detected region, one row per region, with these columns:
+
+- record: ID of the input sequence (record), as antiSMASH uses it. antiSMASH shortens IDs longer than 16 characters and removes characters it does not allow; the HTML report gives the original name
+- region: region number within the record
+- start, end: region location, 1-based and inclusive, as in the HTML report
+- type: detected product types, comma-separated
+- contig_edge: True if the region touches either end of the record, so it may be incomplete
+- most_similar_known_cluster, known_cluster_type, mibig_accession, similarity_percent: the most similar known cluster in MIBiG from KnownClusterBlast, as in the HTML overview, and the percentage of its genes that have a hit in the region. Empty if KnownClusterBlast is off or found nothing, or if its only hit is the MIBiG entry the record is named after
 
 ]]>
     </help>
