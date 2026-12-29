@@ -758,7 +758,7 @@ class JbrowseConnector(object):
         if not os.path.exists(dest):
             e = os.environ
             e["SHELL"] = "/bin/sh"
-            cmd = "jbrowse sort-gff %s | bgzip -c > %s" % (data, dest)
+            cmd = "jbrowse sort-gff %s | awk 'NF' | bgzip -c > %s" % (data, dest)
             subprocess.run(cmd, env=e, shell=True)
             self.subprocess_check_call(["tabix", "-f", "-p", "gff", dest])
 
@@ -1552,14 +1552,15 @@ class JbrowseConnector(object):
             "version.txt",
             "test_data",
         ]:
-            try:
-                path = os.path.join(dest, fn)
-                if os.path.isdir(path):
-                    shutil.rmtree(path)
-                else:
-                    os.remove(path)
-            except OSError as e:
-                log.error("Error: %s - %s." % (e.filename, e.strerror))
+            path = os.path.join(dest, fn)
+            if os.path.exists(path):
+                try:
+                    if os.path.isdir(path):
+                        shutil.rmtree(path)
+                    else:
+                        os.remove(path)
+                except OSError as e:
+                    log.error("Error: %s - %s." % (e.filename, e.strerror))
         for neededfile in ["jb2_webserver.py", "bedscoreplugin.js"]:
             shutil.copyfile(
                 os.path.join(INSTALLED_TO, neededfile), os.path.join(dest, neededfile)
@@ -1568,7 +1569,7 @@ class JbrowseConnector(object):
 
 def parse_style_conf(item):
     if item.text.lower() in ["false", "true", "yes", "no"]:
-        return item.text.lower in ("yes", "true")
+        return item.text.lower() in ("yes", "true")
     elif item.text.isdigit():
         return int(item.text)
     return item.text
