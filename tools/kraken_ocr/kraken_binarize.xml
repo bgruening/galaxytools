@@ -7,9 +7,9 @@
     <expand macro="requirements"/>
     <expand macro="creators"/>
     <command detect_errors="exit_code"><![CDATA[
-        #set $output_format_flag = '-n' 
-        @REJECT_MULTIPAGE_TIFF_BASED_ON_FILE_METADATA@
-        @CREATE_SYMLINKS@
+        #set $inputs = $input_source
+        #set $output_format_flag = '-n'
+        @STAGE_IMAGES@
         @RUN_KRAKEN@ binarize
             --threshold '$threshold'
             --zoom '$zoom'
@@ -21,8 +21,14 @@
             --high '$high'
     ]]></command>
     <expand macro="env_vars"/>
+    <configfiles>
+        <configfile name="collection_metadata"><![CDATA[
+#set $inputs = $input_source
+@IMAGE_LIST_METADATA@
+        ]]></configfile>
+    </configfiles>
     <inputs>
-        <expand macro="input_param"/>
+        <expand macro="image_source"/>
         <param name="out_ext" type="select" label="Output format">
             <option value="png" selected="true">png</option>
             <option value="tiff">tiff</option>
@@ -47,9 +53,9 @@
             <param argument="--high" type="integer" min="1" max="100" value="90" label="Percentile for white estimation" help="Percentile used to select the brightness value treated as white. Increase it to use a brighter white reference, which may preserve faint strokes but can be influenced by glare or other bright artifacts. Decrease it to reduce the influence of the brightest pixels, but this can make faint strokes lighter after normalization."/>
         </section>
     </inputs>
-    <outputs>
+    <outputs provided_metadata_file="output_collection_metadata.json">
         <data name="output" format="png" label="${tool.name} on ${on_string}">
-            <filter>image.ext != "pdf"</filter>
+            <filter>input_source['source'] == 'individual' and getattr(input_source['image'], 'element_object', input_source['image']).ext != "pdf"</filter>
             <actions>
                 <conditional name="out_ext">
                     <when value="png">
@@ -62,25 +68,26 @@
             </actions>
         </data>
         <collection name="pdf_output" type="list" label="${tool.name} pages on ${on_string}">
-            <filter>image.ext == "pdf"</filter>
+            <filter>input_source['source'] == 'individual' and getattr(input_source['image'], 'element_object', input_source['image']).ext == "pdf"</filter>
             <discover_datasets pattern="(?P&lt;designation&gt;.+)\.(?P&lt;ext&gt;png|tiff)"/>
         </collection>
+        <expand macro="batch_output" source="input_source"/>
     </outputs>
     <tests>
         <test expect_num_outputs="1">
-            <param name="image" value="input.jpg" ftype="jpg"/>
+            <expand macro="individual_image" file="input.jpg" ftype="jpg"/>
             <output name="output" ftype="png">
                 <expand macro="assert_binarized"/>
             </output>
         </test>
         <test expect_num_outputs="1">
-            <param name="image" value="input.tiff" ftype="tiff"/>
+            <expand macro="individual_image" file="input.tiff" ftype="tiff"/>
             <output name="output" ftype="png">
                 <expand macro="assert_binarized"/>
             </output>
         </test>
         <test expect_num_outputs="1">
-            <param name="image" value="input_2pages.pdf" ftype="pdf"/>
+            <expand macro="individual_image" file="input_2pages.pdf" ftype="pdf"/>
             <output_collection name="pdf_output" type="list" count="2">
                 <element name="input.pdf_000000" ftype="png">
                     <expand macro="assert_binarized_pdf"/>
@@ -91,9 +98,31 @@
             </output_collection>
         </test>
         <test expect_failure="true">
-            <param name="image" value="input_2pages.tiff" ftype="tiff"/>
+            <expand macro="individual_image" file="input_2pages.tiff" ftype="tiff"/>
             <assert_stderr>
                 <has_text text="multi-page TIF(F) input is not supported"/>
+                <has_text text="Detected 2 pages"/>
+            </assert_stderr>
+        </test>
+        <test expect_num_outputs="1">
+            <param name="out_ext" value="png"/>
+            <expand macro="image_batch" first="input.jpg" first_type="jpg" second="input.tiff" second_type="tiff"/>
+            <assert_command>
+                <has_text text="--input " n="2"/>
+            </assert_command>
+            <output_collection name="batch_output" type="list" count="2">
+                <element name="z-last" ftype="png">
+                    <expand macro="assert_binarized"/>
+                </element>
+                <element name="a-first" ftype="png">
+                    <expand macro="assert_binarized"/>
+                </element>
+            </output_collection>
+        </test>
+        <test expect_failure="true">
+            <param name="out_ext" value="png"/>
+            <expand macro="image_batch" first="input.jpg" first_type="jpg" second="input_2pages.tiff" second_type="tiff"/>
+            <assert_stderr>
                 <has_text text="Detected 2 pages"/>
             </assert_stderr>
         </test>
@@ -110,6 +139,12 @@ suitable for downstream segmentation and OCR steps.
 
 For PDF inputs, this tool returns a Galaxy list collection 
 of PNG images, one for each page.
+
+**Processing a list of images**
+
+Choose *List of images* to run Kraken once for the entire list. Each output
+keeps its input identifier and position. A failed page stops the batch.
+Choose *Individual input* and map over a list to run independent jobs instead.
 
 **License**
 

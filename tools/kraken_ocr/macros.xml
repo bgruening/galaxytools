@@ -1,5 +1,5 @@
 <macros>
-    <token name="@TOOL_VERSION@">7.1.1</token>
+    <token name="@TOOL_VERSION@">7.3</token>
     <token name="@VERSION_SUFFIX@">0</token>
     <token name="@PROFILE@">25.1</token>
     <token name="@SET_OUTPUT_EXTENSION@"><![CDATA[
@@ -23,12 +23,39 @@
             } &&
         #end if
     ]]></token>
-    <token name="@CREATE_SYMLINKS@"><![CDATA[
-        ln -s '$image' 'input.${image.ext}' &&
-
-        #if $image.ext != 'pdf'
-            ln -s '$output' 'kraken_output.${out_ext}' &&
+    <token name="@STAGE_IMAGES@"><![CDATA[
+        #set $is_collection = $inputs.source == 'collection'
+        #if $is_collection
+            #set $images = $inputs.images
+            mkdir -p results &&
+            cp '$collection_metadata' output_collection_metadata.json &&
+        #else
+            #set $images = [$inputs.image]
+            #if $inputs.image.ext != 'pdf'
+                ln -s '$output' 'kraken_output.${out_ext}' &&
+            #end if
         #end if
+        #set $input_files = []
+        #for $i, $image in enumerate($images)
+            @REJECT_MULTIPAGE_TIFF_BASED_ON_FILE_METADATA@
+            #set $filename = ('page_%06d' % $i if $is_collection else 'input') + '.' + str($image.ext)
+            #silent $input_files.append($filename)
+            ln -s '$image' '$filename' &&
+        #end for
+        #if not $input_files
+            echo "Supply at least one image." >&2; exit 1;
+        #end if
+    ]]></token>
+    <token name="@IMAGE_LIST_METADATA@"><![CDATA[
+#import json
+#set $elements = []
+#if $inputs.source == 'collection'
+    #set $datatype = 'hocr' if $out_ext == 'html' else str($out_ext)
+    #for $i, $image in enumerate($inputs.images)
+        #silent $elements.append({'name': str($image.element_identifier), 'filename': 'results/page_%06d.%s' % ($i, $out_ext), 'ext': $datatype})
+    #end for
+#end if
+$json.dumps({'batch_output': {'elements': $elements}})
     ]]></token>
     <token name="@RUN_KRAKEN@"><![CDATA[
         export TORCHINDUCTOR_CACHE_DIR="\${TORCHINDUCTOR_CACHE_DIR:-\$_GALAXY_JOB_TMP_DIR}" &&
@@ -37,12 +64,17 @@
             --raise-on-error
             $output_format_flag
 
-            #if $image.ext == 'pdf'
+            #if $is_collection
+                #for $i, $filename in enumerate($input_files)
+                    #set $result = 'results/page_%06d.%s' % ($i, $out_ext)
+                    --input '$filename' '$result'
+                #end for
+            #elif $inputs.image.ext == 'pdf'
                 --format-type pdf
-                --batch-input 'input.${image.ext}'
+                --batch-input '$input_files[0]'
                 --suffix .${out_ext}
             #else
-                --input 'input.${image.ext}' 'kraken_output.${out_ext}'
+                --input '$input_files[0]' 'kraken_output.${out_ext}'
             #end if
     ]]></token>
     <token name="@RUN_KRAKEN_OCR@"><![CDATA[
@@ -53,15 +85,23 @@
             $output_format_flag
 
             #if $input_type.source == 'segmented'
-                --format-type '${segmentation_ext}'
-                --input 'segmentation.${segmentation_ext}' 'kraken_output.${out_ext}'
+                --format-type 'xml'
+                #if $is_collection
+                    #for $i, $pair in enumerate($pairs)
+                        #set $ocr_output = 'results/page_%06d.%s' % ($i, $out_ext)
+                        #set $segmentation_filename = 'segmentation_%06d.xml' % $i
+                        --input '$segmentation_filename' '$ocr_output'
+                    #end for
+                #else
+                    --input 'segmentation.xml' '$ocr_output'
+                #end if
             #else
-                #if $input_type.image.ext == 'pdf'
+                #if $image.ext == 'pdf'
                     --format-type pdf
-                    --batch-input 'input.${input_type.image.ext}'
+                    --batch-input 'input.${image.ext}'
                     --suffix .${out_ext}
                 #else
-                    --input 'input.${input_type.image.ext}' 'kraken_output.${out_ext}'
+                    --input 'input.${image.ext}' '$ocr_output'
                 #end if
             #end if
 
@@ -70,6 +110,7 @@
     <xml name="requirements">
         <requirements>
             <requirement type="package" version="@TOOL_VERSION@">kraken-ocr</requirement>
+            <yield/>
         </requirements>
     </xml>
     <xml name="creators">
@@ -91,8 +132,29 @@
             <citation type="doi">10.16995/dscn.8094</citation>
         </citations>
     </xml>
-    <macro name="input_param">
-        <param name="image" type="data" format="jpg,png,tiff,pdf" label="Image or document" help="multipage is only supported for PDF inputs"/>
+    <macro name="image_source" token_image_format="jpg,png,tiff,pdf" token_image_label="Image or document" token_image_help="multipage is only supported for PDF inputs">
+        <conditional name="input_source">
+            <param name="source" type="select" label="Input method">
+                <option value="individual" selected="true">Individual input (one job per image when mapping over a list)</option>
+                <option value="collection">List of images (one job for the entire list)</option>
+            </param>
+            <when value="individual">
+                <param name="image" type="data" format="@IMAGE_FORMAT@" label="@IMAGE_LABEL@" help="@IMAGE_HELP@">
+                    <yield/>
+                </param>
+            </when>
+            <when value="collection">
+                <param name="images" type="data_collection" collection_type="list" format="jpg,png,tiff" label="Images" help="Use single-page images. A failure on one page stops the entire batch.">
+                    <yield/>
+                </param>
+            </when>
+        </conditional>
+    </macro>
+    <macro name="batch_output" tokens="source">
+        <collection name="batch_output" type="list" label="${tool.name} batch on ${on_string}">
+            <filter>@SOURCE@['source'] == 'collection'</filter>
+            <discover_datasets from_provided_metadata="true"/>
+        </collection>
     </macro>
     <macro name="datatable_model" token_model_type="" token_label="" token_description="">
         <param name="model" type="select" label="@LABEL@" help="@DESCRIPTION@ For model metadata, such as covered languages, scripts, and license information, consult Zenodo or &lt;a href='https://htrmopo.inria.fr'&gt;Kraken's model catalog&lt;/a&gt;. Please remember to cite the model you use.">
@@ -108,38 +170,39 @@
             </options>
         </param>
     </macro>
-    <macro name="segment_ocr_outputs" tokens="native_format,input_image">
-        <outputs>
-            <data name="output" format="@NATIVE_FORMAT@" label="${tool.name} on ${on_string}">
-                <filter>@INPUT_IMAGE@.ext != "pdf"</filter>
-                <actions>
-                    <conditional name="output_format_flag">
-                        <when value="-a">
-                            <action type="format" default="alto"/>
-                        </when>
-                        <when value="-x">
-                            <action type="format" default="page.xml"/>
-                        </when>
-                        <when value="-h">
-                            <action type="format" default="hocr"/>
-                        </when>
-                        <when value="-y">
-                            <action type="format" default="abbyy.xml"/>
-                        </when>
-                        <when value="-n">
-                            <action type="format" default="@NATIVE_FORMAT@"/>
-                        </when>
-                    </conditional>
-                </actions>
-            </data>
-            <collection name="pdf_output" type="list" label="${tool.name} pages on ${on_string}">
-                <filter>@INPUT_IMAGE@.ext == "pdf"</filter>
-                <discover_datasets pattern="(?P&lt;designation&gt;.+)\.alto$" format="alto"/>
-                <discover_datasets pattern="(?P&lt;designation&gt;.+)\.page\.xml$" format="page.xml"/>
-                <discover_datasets pattern="(?P&lt;designation&gt;.+)\.html$" format="hocr"/>
-                <discover_datasets pattern="(?P&lt;designation&gt;.+)\.abbyy\.xml$" format="abbyy.xml"/>
-                <discover_datasets pattern="(?P&lt;designation&gt;.+)\.@NATIVE_FORMAT@$" format="@NATIVE_FORMAT@"/>
-            </collection>
-        </outputs>
+    <macro name="segment_ocr_outputs" tokens="native_format,input_image" token_single_input="True">
+        <data name="output" format="@NATIVE_FORMAT@" label="${tool.name} on ${on_string}">
+            <filter>@SINGLE_INPUT@ and getattr(@INPUT_IMAGE@, 'element_object', @INPUT_IMAGE@).ext != "pdf"</filter>
+            <actions>
+                <conditional name="output_format_flag">
+                    <when value="-a">
+                        <action type="format" default="alto"/>
+                    </when>
+                    <when value="-x">
+                        <action type="format" default="page.xml"/>
+                    </when>
+                    <when value="-h">
+                        <action type="format" default="hocr"/>
+                    </when>
+                    <when value="-y">
+                        <action type="format" default="abbyy.xml"/>
+                    </when>
+                    <when value="-n">
+                        <action type="format" default="@NATIVE_FORMAT@"/>
+                    </when>
+                </conditional>
+            </actions>
+        </data>
+        <collection name="pdf_output" type="list" label="${tool.name} pages on ${on_string}">
+            <filter>@SINGLE_INPUT@ and getattr(@INPUT_IMAGE@, 'element_object', @INPUT_IMAGE@).ext == "pdf"</filter>
+            <expand macro="discover_ocr_outputs" native_format="@NATIVE_FORMAT@"/>
+        </collection>
+    </macro>
+    <macro name="discover_ocr_outputs" tokens="native_format" token_directory=".">
+        <discover_datasets directory="@DIRECTORY@" pattern="(?P&lt;designation&gt;.+)\.alto$" format="alto"/>
+        <discover_datasets directory="@DIRECTORY@" pattern="(?P&lt;designation&gt;.+)\.page\.xml$" format="page.xml"/>
+        <discover_datasets directory="@DIRECTORY@" pattern="(?P&lt;designation&gt;.+)\.html$" format="hocr"/>
+        <discover_datasets directory="@DIRECTORY@" pattern="(?P&lt;designation&gt;.+)\.abbyy\.xml$" format="abbyy.xml"/>
+        <discover_datasets directory="@DIRECTORY@" pattern="(?P&lt;designation&gt;.+)\.@NATIVE_FORMAT@$" format="@NATIVE_FORMAT@"/>
     </macro>
 </macros>
