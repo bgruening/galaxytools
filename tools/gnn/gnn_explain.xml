@@ -1,0 +1,649 @@
+<tool id="gnn_explain" name="Graph neural network explanation" version="@TOOL_VERSION@+galaxy@VERSION_SUFFIX@" profile="@PROFILE@">
+    <description>rank edges, nodes and features by their contribution to predictions</description>
+    <macros>
+        <import>macros.xml</import>
+    </macros>
+    <expand macro="requirements">
+        <requirement type="package" version="0.9.0">captum</requirement>
+        <requirement type="package" version="3.7">networkx</requirement>
+    </expand>
+    <required_files>
+        <include path="gnn_explain.py" />
+        <include path="gnn_data.py" />
+        <include path="gnn_figures.py" />
+        <include path="gnn_model.py" />
+    </required_files>
+    <command detect_errors="exit_code"><![CDATA[
+        python '$__tool_directory__/gnn_explain.py'
+            --inputs '$inputs'
+            @DATA_ARGUMENTS@
+            --weights '$weights'
+            --architecture '$architecture'
+            --explain '$explain.what'
+            --method '$method.method_type'
+            #if $method.method_type == 'gnnexplainer'
+            --epochs $method.epochs
+            --lr $method.lr
+            #end if
+            --top-n $top_n
+            --out-edges '$out_edges'
+            --out-nodes '$out_nodes'
+            --out-features '$out_features'
+            --out-summary '$out_summary'
+            --figures-dir figures
+    ]]></command>
+    <configfiles>
+        <inputs name="inputs" />
+    </configfiles>
+    <inputs>
+        <param name="weights" type="data" format="safetensors" label="Model weights" help="Select the safetensors file from training." />
+        <param name="architecture" type="data" format="json" label="Model architecture" help="The model architecture from the same training run." />
+        <conditional name="task">
+            <param name="task_type" type="select" label="Prediction task" help="Select the task used for training. Use the same feature columns and, for shared graphs, the same nodes.">
+                <option value="classification" selected="true">Node classification</option>
+                <option value="regression">Node regression</option>
+                <option value="multilabel">Node multi-label classification</option>
+                <option value="graph_classification">Graph classification (shared graph)</option>
+                <option value="graph_regression">Graph regression (shared graph)</option>
+                <option value="own_graph_classification">Graph classification (one graph per sample)</option>
+                <option value="own_graph_regression">Graph regression (one graph per sample)</option>
+            </param>
+            <when value="classification">
+                <expand macro="node_inputs">
+                    <expand macro="label_column" />
+                </expand>
+            </when>
+            <when value="regression">
+                <expand macro="node_inputs">
+                    <expand macro="label_column" />
+                </expand>
+            </when>
+            <when value="multilabel">
+                <expand macro="node_inputs">
+                    <expand macro="multilabel_labels" />
+                </expand>
+                <param name="label_to_explain" type="text" value="" label="Label to explain" help="Use the label name from the training data.">
+                    <validator type="empty_field" message="Enter a label to explain." />
+                </param>
+            </when>
+            <when value="graph_classification">
+                <expand macro="sample_inputs" />
+            </when>
+            <when value="graph_regression">
+                <expand macro="sample_inputs" />
+            </when>
+            <when value="own_graph_classification">
+                <expand macro="own_graph_inputs" />
+            </when>
+            <when value="own_graph_regression">
+                <expand macro="own_graph_inputs" />
+            </when>
+        </conditional>
+        <conditional name="explain">
+            <param name="what" type="select" label="What to explain" help="Choose individual predictions for subgraphs and feature charts, or overall for dataset-wide rankings.">
+                <option value="chosen" selected="true">Chosen nodes or samples</option>
+                <option value="overall">Overall (whole dataset)</option>
+                <option value="both">Both</option>
+            </param>
+            <when value="chosen">
+                <param name="ids" type="text" value="" label="IDs to explain" help="Enter up to 20 node, sample or graph IDs separated by commas.">
+                    <validator type="empty_field" message="Enter at least one ID." />
+                </param>
+            </when>
+            <when value="overall" />
+            <when value="both">
+                <param name="ids" type="text" value="" label="IDs to explain" help="Enter up to 20 node, sample or graph IDs separated by commas.">
+                    <validator type="empty_field" message="Enter at least one ID." />
+                </param>
+            </when>
+        </conditional>
+        <conditional name="method">
+            <param name="method_type" type="select" label="Explanation method" help="Compare methods using the fidelity scores in the summary.">
+                <option value="gnnexplainer" selected="true">GNNExplainer - learned masks</option>
+                <option value="integrated_gradients">Integrated Gradients - signed contributions</option>
+                <option value="saliency">Saliency - gradient magnitude</option>
+            </param>
+            <when value="gnnexplainer">
+                <param name="epochs" type="integer" min="1" value="200" label="Epochs" help="Optimization steps for each explanation." />
+                <param name="lr" type="float" min="0.000001" value="0.01" label="Learning rate" help="Step size for optimizing the masks." />
+            </when>
+            <when value="integrated_gradients" />
+            <when value="saliency" />
+        </conditional>
+        <param name="top_n" type="integer" min="1" value="15" label="Edges and features shown in the figures" help="Limits each chart and connected subgraph. Score tables include all results." />
+    </inputs>
+    <outputs>
+        <data name="out_edges" format="tabular" label="${tool.name} on ${on_string}: edge scores" />
+        <data name="out_nodes" format="tabular" label="${tool.name} on ${on_string}: node scores" />
+        <data name="out_features" format="tabular" label="${tool.name} on ${on_string}: feature scores" />
+        <data name="out_summary" format="tabular" label="${tool.name} on ${on_string}: summary" />
+        <collection name="figures" type="list" label="${tool.name} on ${on_string}: figures (explanation subgraphs and feature charts)">
+            <discover_datasets pattern="__name_and_ext__" directory="figures" />
+        </collection>
+    </outputs>
+    <tests>
+        <!-- E1. GNNExplainer on two nodes from a compressed table -->
+        <test>
+            <param name="weights" value="explain_node_class.safetensors" ftype="safetensors" />
+            <param name="architecture" value="explain_node_class.json" ftype="json" />
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular.gz" ftype="tabular.gz" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <conditional name="explain">
+                <param name="what" value="chosen" />
+                <param name="ids" value="n00,n07" />
+            </conditional>
+            <conditional name="method">
+                <param name="method_type" value="gnnexplainer" />
+                <param name="epochs" value="50" />
+            </conditional>
+            <output name="out_summary">
+                <assert_contents>
+                    <has_n_lines n="3" />
+                    <has_line line="item&#009;true_label&#009;predicted&#009;method&#009;fidelity_plus&#009;fidelity_minus" />
+                    <has_line_matching expression="n00\tA\t[ABC]\tGNNExplainer\t[0-9.e-]+\t[0-9.e-]+" />
+                </assert_contents>
+            </output>
+            <output name="out_edges">
+                <assert_contents>
+                    <has_line line="item&#009;source&#009;target&#009;score" />
+                    <has_line_matching expression="n00\t[^\t]+\t[^\t]+\t[0-9.e-]+" />
+                </assert_contents>
+            </output>
+            <!-- Galaxy sorts the figures by file name; the elements here follow that order -->
+            <output_collection name="figures" type="list" count="4">
+                <element name="n00_features" ftype="png">
+                    <assert_contents>
+                        <has_size min="1000" />
+                    </assert_contents>
+                </element>
+                <element name="n00_graph" ftype="png">
+                    <assert_contents>
+                        <has_size min="1000" />
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <!-- E2. multi-label: one chosen node and one label, Integrated Gradients -->
+        <test>
+            <param name="weights" value="explain_node_multilabel.safetensors" ftype="safetensors" />
+            <param name="architecture" value="explain_node_multilabel.json" ftype="json" />
+            <conditional name="task">
+                <param name="task_type" value="multilabel" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes_multilabel.tabular" />
+                    <param name="id_column" value="1" />
+                    <conditional name="label_format">
+                        <param name="format" value="columns" />
+                        <param name="label_columns" value="6,7,8" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+                <param name="label_to_explain" value="label_y" />
+            </conditional>
+            <conditional name="explain">
+                <param name="what" value="chosen" />
+                <param name="ids" value="n00" />
+            </conditional>
+            <conditional name="method">
+                <param name="method_type" value="integrated_gradients" />
+            </conditional>
+            <output name="out_summary">
+                <assert_contents>
+                    <has_n_lines n="2" />
+                    <!-- 0.3821 is the model's own probability in evaluation mode (no dropout) -->
+                    <has_line_matching expression="n00\t1\t0\.3821\tIntegrated Gradients\t[0-9.e-]+\t[0-9.e-]+" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- E3. graph classification on a shared graph, overall, Saliency -->
+        <test>
+            <param name="weights" value="explain_shared_class.safetensors" ftype="safetensors" />
+            <param name="architecture" value="explain_shared_class.json" ftype="json" />
+            <conditional name="task">
+                <param name="task_type" value="graph_classification" />
+                <section name="input_samples">
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="sample_graph_edges.tabular" />
+                    </conditional>
+                    <param name="values" value="sample_values_a.tabular" />
+                    <param name="orientation" value="samples_in_rows" />
+                    <param name="samples" value="samples.tabular" />
+                    <param name="sample_id_column" value="1" />
+                    <param name="label_column" value="2" />
+                </section>
+            </conditional>
+            <conditional name="explain">
+                <param name="what" value="overall" />
+            </conditional>
+            <conditional name="method">
+                <param name="method_type" value="saliency" />
+            </conditional>
+            <output name="out_nodes">
+                <assert_contents>
+                    <has_line_matching expression="overall\t.*" />
+                </assert_contents>
+            </output>
+            <output name="out_summary">
+                <assert_contents>
+                    <has_n_lines n="2" />
+                    <has_line_matching expression="overall\t\t\tSaliency\t[0-9.e-]+\t[0-9.e-]+" />
+                </assert_contents>
+            </output>
+            <!-- overall gives bar charts only, no overall graph -->
+            <output_collection name="figures" type="list" count="2">
+                <element name="overall_features" ftype="png">
+                    <assert_contents>
+                        <has_size min="1000" />
+                    </assert_contents>
+                </element>
+                <element name="overall_nodes" ftype="png">
+                    <assert_contents>
+                        <has_size min="1000" />
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <!-- E4. molecules (MUTAG): one chosen graph and overall, GNNExplainer -->
+        <test>
+            <param name="weights" value="explain_mutag.safetensors" ftype="safetensors" />
+            <param name="architecture" value="explain_mutag.json" ftype="json" />
+            <conditional name="task">
+                <param name="task_type" value="own_graph_classification" />
+                <section name="input_graphs">
+                    <param name="nodes" value="mutag_nodes.tabular" />
+                    <param name="edges" value="mutag_edges.tabular" />
+                    <param name="samples" value="mutag_graphs.tabular" />
+                </section>
+            </conditional>
+            <conditional name="explain">
+                <param name="what" value="both" />
+                <param name="ids" value="mutag000" />
+            </conditional>
+            <conditional name="method">
+                <param name="method_type" value="gnnexplainer" />
+                <param name="epochs" value="50" />
+            </conditional>
+            <output name="out_edges">
+                <assert_contents>
+                    <has_line_matching expression="mutag000\t.*" />
+                    <not_has_text text="overall" />
+                </assert_contents>
+            </output>
+            <output name="out_summary">
+                <assert_contents>
+                    <has_n_lines n="3" />
+                    <has_line_matching expression="mutag000\tmutagenic\t\w+\tGNNExplainer\t[0-9.e-]+\t[0-9.e-]+" />
+                    <has_line_matching expression="overall\t\t\tGNNExplainer\t[0-9.e-]+\t[0-9.e-]+" />
+                </assert_contents>
+            </output>
+            <output_collection name="figures" type="list" count="3">
+                <element name="mutag000_graph" ftype="png">
+                    <assert_contents>
+                        <has_size min="1000" />
+                    </assert_contents>
+                </element>
+                <element name="overall_features" ftype="png">
+                    <assert_contents>
+                        <has_size min="1000" />
+                    </assert_contents>
+                </element>
+            </output_collection>
+        </test>
+        <!-- E5. molecule regression (ESOL): one chosen graph, Integrated Gradients -->
+        <test>
+            <param name="weights" value="explain_esol.safetensors" ftype="safetensors" />
+            <param name="architecture" value="explain_esol.json" ftype="json" />
+            <conditional name="task">
+                <param name="task_type" value="own_graph_regression" />
+                <section name="input_graphs">
+                    <param name="nodes" value="esol_nodes.csv" />
+                    <param name="edges" value="esol_edges.tabular" />
+                    <param name="samples" value="esol_graphs.tabular" />
+                </section>
+            </conditional>
+            <conditional name="explain">
+                <param name="what" value="chosen" />
+                <param name="ids" value="esol0028" />
+            </conditional>
+            <conditional name="method">
+                <param name="method_type" value="integrated_gradients" />
+            </conditional>
+            <output name="out_summary">
+                <assert_contents>
+                    <has_n_lines n="2" />
+                    <has_line_matching expression="esol0028\t-6\.9\t[0-9.e-]+\tIntegrated Gradients\t[0-9.e-]+\t[0-9.e-]+" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- E6. a model of Linear layers only has no edges to explain: features only, and a warning -->
+        <test>
+            <param name="weights" value="explain_node_linear.safetensors" ftype="safetensors" />
+            <param name="architecture" value="explain_node_linear.json" ftype="json" />
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <conditional name="explain">
+                <param name="what" value="chosen" />
+                <param name="ids" value="n00" />
+            </conditional>
+            <conditional name="method">
+                <param name="method_type" value="gnnexplainer" />
+                <param name="epochs" value="20" />
+            </conditional>
+            <output name="out_edges">
+                <assert_contents>
+                    <has_n_lines n="1" />
+                    <has_line line="item&#009;source&#009;target&#009;score" />
+                </assert_contents>
+            </output>
+            <!-- Only the 4 features of n00 have a score; the top 10% of them is 1 feature, and
+                 removing it alone, or keeping it alone, leaves the class unchanged -->
+            <output name="out_summary">
+                <assert_contents>
+                    <has_line line="n00&#009;A&#009;A&#009;GNNExplainer&#009;0&#009;0" />
+                </assert_contents>
+            </output>
+            <output_collection name="figures" type="list" count="1">
+                <element name="n00_features" ftype="png">
+                    <assert_contents>
+                        <has_size min="1000" />
+                    </assert_contents>
+                </element>
+            </output_collection>
+            <assert_stdout>
+                <has_text text="no graph layers" />
+            </assert_stdout>
+        </test>
+        <!-- E7. a model file from before normalization had a choice (format 1, batch_norm) still loads -->
+        <test>
+            <param name="weights" value="explain_node_class.safetensors" ftype="safetensors" />
+            <param name="architecture" value="explain_node_class_v1.json" ftype="json" />
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <conditional name="explain">
+                <param name="what" value="chosen" />
+                <param name="ids" value="n00" />
+            </conditional>
+            <conditional name="method">
+                <param name="method_type" value="saliency" />
+            </conditional>
+            <output name="out_summary">
+                <assert_contents>
+                    <has_line_matching expression="n00\t.*" />
+                </assert_contents>
+            </output>
+        </test>
+        <!-- F1. the chosen task is not the one the model was trained for -->
+        <test expect_failure="true">
+            <param name="weights" value="explain_node_class.safetensors" ftype="safetensors" />
+            <param name="architecture" value="explain_node_class.json" ftype="json" />
+            <conditional name="task">
+                <param name="task_type" value="regression" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <conditional name="explain">
+                <param name="what" value="chosen" />
+                <param name="ids" value="n00" />
+            </conditional>
+            <conditional name="method">
+                <param name="method_type" value="saliency" />
+            </conditional>
+            <assert_stderr>
+                <has_text text="the model was trained for" />
+            </assert_stderr>
+        </test>
+        <!-- F2. an id that is not in the data -->
+        <test expect_failure="true">
+            <param name="weights" value="explain_node_class.safetensors" ftype="safetensors" />
+            <param name="architecture" value="explain_node_class.json" ftype="json" />
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <conditional name="explain">
+                <param name="what" value="chosen" />
+                <param name="ids" value="zz99" />
+            </conditional>
+            <conditional name="method">
+                <param name="method_type" value="saliency" />
+            </conditional>
+            <assert_stderr>
+                <has_text text="'zz99' is not in the data" />
+            </assert_stderr>
+        </test>
+        <!-- F3. other feature columns than the model was trained on -->
+        <test expect_failure="true">
+            <param name="weights" value="explain_node_class.safetensors" ftype="safetensors" />
+            <param name="architecture" value="explain_node_class.json" ftype="json" />
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="feature_columns">
+                        <param name="selected" value="columns" />
+                        <param name="columns" value="2,3,4" />
+                    </conditional>
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <conditional name="explain">
+                <param name="what" value="chosen" />
+                <param name="ids" value="n00" />
+            </conditional>
+            <conditional name="method">
+                <param name="method_type" value="saliency" />
+            </conditional>
+            <assert_stderr>
+                <has_text text="feature" />
+                <not_has_text text="usage:" />
+            </assert_stderr>
+        </test>
+        <!-- F4. incompatible weights and architecture -->
+        <test expect_failure="true">
+            <param name="weights" value="explain_node_linear.safetensors" ftype="safetensors" />
+            <param name="architecture" value="explain_node_class.json" ftype="json" />
+            <conditional name="task">
+                <param name="task_type" value="classification" />
+                <section name="input_graph">
+                    <param name="nodes" value="nodes.tabular" />
+                    <param name="id_column" value="1" />
+                    <param name="label_column" value="6" />
+                    <conditional name="structure">
+                        <param name="structure_type" value="edge_list" />
+                        <param name="edges" value="edges.tabular" />
+                    </conditional>
+                </section>
+            </conditional>
+            <conditional name="explain">
+                <param name="what" value="chosen" />
+                <param name="ids" value="n00" />
+            </conditional>
+            <conditional name="method">
+                <param name="method_type" value="saliency" />
+            </conditional>
+            <assert_stderr>
+                <has_text text="weights do not match" />
+            </assert_stderr>
+        </test>
+    </tests>
+    <help format="restructuredtext"><![CDATA[
+Explain predictions from *Graph neural network training and evaluation*.
+
+- **Chosen** explains individual nodes or samples. Select up to 20 IDs.
+- **Overall** ranks features across the dataset. For node tasks and shared graphs it also ranks nodes.
+  Overall figures are bar charts.
+
+Classification explains the predicted class. For multi-label models, select one label to explain
+its yes or no prediction at the saved threshold. Regression uses the original target units.
+
+-----
+
+**Inputs**
+
+- *Model weights* and *Model architecture*: the two model outputs of the training tool.
+- *The data*: the same tables and columns as for training, chosen the same way. They are
+  prepared exactly as for training (the scaling is taken from the model file). New data in the
+  same format, with the same features and, on a shared graph, the same nodes, also work.
+  Tables can be *tabular*, *tabular.gz* or *csv*.
+- *What to explain*: up to 20 IDs, overall, or both. The ID ``overall`` is reserved.
+- Labels or true values are needed as for training (some items may be unlabelled); they are
+  used only for the true-label column of the summary.
+
+-----
+
+**Methods**
+
+- *GNNExplainer* (Ying et al. 2019) learns a soft mask over the edges and features that keeps
+  the prediction while using as little of the graph as possible. Scores are between 0 and 1.
+  It is random; every item starts from the seed saved in the model file, so a re-run gives the
+  same result, and an item gets the same result alone or together with others.
+- *Integrated Gradients* (Sundararajan et al. 2017) adds up the gradients along the way from
+  an all-zero input to the real one. It is the only method whose scores have a sign: positive
+  pushes towards the prediction (or raises the value), negative away from it (or lowers it).
+- *Saliency* (Simonyan et al. 2014) is the size of the gradient at the input. Fast, but rougher.
+  Its scores are sizes, without a sign.
+
+-----
+
+**Outputs**
+
+- *Edge, node and feature scores* are ranked by absolute score. Node scores sum over
+  features, and feature scores sum over nodes. The tables omit zero scores for edges
+  and nodes but retain all features.
+- *Overall* rows summarize the dataset. On node tasks, GNNExplainer learns a single
+  explanation for all nodes. Other runs sum absolute scores across items. With separate
+  graphs, only features have a common ranking.
+
+- *summary*: per explained item the true label (empty if not known; multi-label: 1, 0 or
+  empty for the chosen label), the prediction (multi-label: the probability of the chosen
+  label), the method, and fidelity+ and fidelity-.
+- *figures*: PNG images at 300 dpi, named after the item and the kind, for example
+  ``TP53_graph.png`` (the explanation subgraph) and ``TP53_features.png``.
+
+-----
+
+**Figures**
+
+- *Node tasks*: the connected subgraph starts at the selected node, shown with an outline.
+- *Shared graphs*: the subgraph starts at the highest-scoring edge for the selected sample.
+- *One graph per sample*: the full graph is shown with the highest-scoring edges highlighted.
+- *Feature charts*: Integrated Gradients shows whether each feature increases or decreases
+  the predicted score or value.
+- *Overall*: bar charts show the highest-ranked features and, when nodes are shared, nodes.
+
+Thicker, darker edges and larger nodes indicate higher absolute scores.
+
+-----
+
+**Fidelity**
+
+The tool selects the top 10% of nonzero edge scores and node-feature scores separately,
+using absolute values and retaining ties.
+
+- *Fidelity+* measures the change after removing these inputs. Higher values indicate
+  greater sensitivity to their removal.
+- *Fidelity-* measures the change when only these inputs remain. Values near zero mean
+  they preserve the prediction.
+
+Classification reports the fraction of decisions that change. Regression reports the
+mean absolute change divided by the training target's standard deviation. Older models
+use the saved target scale instead.
+
+For node tasks, GNNExplainer evaluates all nodes together. Other overall results average
+the individual fidelity scores.
+
+-----
+
+**Limits**
+
+- *GPSConv*: its attention looks at all nodes of a graph, not along the edges, so the edge
+  scores cover only its GIN part.
+- *Linear-only models* (an MLP baseline) do not use the edges: only feature and node scores
+  are given, there are no edge scores and no graph figure.
+- *GNNExplainer* was designed for classification. For regression the tool uses PyG's
+  regression mode.
+- Edge features are not explained (no layer uses them).
+- A very large *Edges and features shown in the figures* makes the graph figures slow to draw.
+- *Overall* with Integrated Gradients or Saliency on a node task explains every node one by one,
+  which can take hours on a large network (thousands of genes). GNNExplainer processes all nodes in one run.
+
+-----
+
+**References**
+
+- Ying et al. 2019, GNNExplainer: Generating Explanations for Graph Neural Networks.
+- Sundararajan et al. 2017, Axiomatic Attribution for Deep Networks (Integrated Gradients).
+- Simonyan et al. 2014, Deep Inside Convolutional Networks (Saliency).
+- Amara et al. 2022, GraphFramEx: Towards Systematic Evaluation of Explainability Methods
+  for Graph Neural Networks (fidelity).
+    ]]></help>
+    <citations>
+        <citation type="bibtex">@inproceedings{Fey/Lenssen/2019,
+  title={Fast Graph Representation Learning with {PyTorch Geometric}},
+  author={Fey, Matthias and Lenssen, Jan E.},
+  booktitle={ICLR Workshop on Representation Learning on Graphs and Manifolds},
+  year={2019}
+}</citation>
+        <citation type="doi">10.48550/arXiv.1903.03894</citation>
+        <citation type="doi">10.48550/arXiv.1703.01365</citation>
+        <citation type="doi">10.48550/arXiv.1312.6034</citation>
+        <citation type="doi">10.48550/arXiv.2206.09677</citation>
+    </citations>
+    <creator>
+        <person givenName="Saad" familyName="Farooq" url="https://github.com/thesaadfarooq" />
+    </creator>
+</tool>
