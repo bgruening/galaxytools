@@ -1,0 +1,350 @@
+<macros>
+    <token name="@TOOL_VERSION@">0.9.2</token>
+    <token name="@VERSION_SUFFIX@">0</token>
+    <token name="@PROFILE@">26.1</token>
+    <token name="@DATA_ARGUMENTS@"><![CDATA[
+            #if str($task.task_type).startswith('own_graph_')
+            --level own_graph
+            --nodes '$task.input_graphs.nodes'
+            --nodes-ext '$task.input_graphs.nodes.ext'
+            --structure '$task.input_graphs.edges'
+            --structure-ext '$task.input_graphs.edges.ext'
+            --samples '$task.input_graphs.samples'
+            --samples-ext '$task.input_graphs.samples.ext'
+            #else
+            #if str($task.task_type).startswith('graph_')
+            --level graph
+            --values '$task.input_samples.values'
+            --values-ext '$task.input_samples.values.ext'
+            #for $table in $task.input_samples.more_values
+            --values '$table.values'
+            --values-ext '$table.values.ext'
+            #end for
+            --samples '$task.input_samples.samples'
+            --samples-ext '$task.input_samples.samples.ext'
+            #set $structure = $task.input_samples.structure
+            #else
+            --nodes '$task.input_graph.nodes'
+            --nodes-ext '$task.input_graph.nodes.ext'
+            #set $structure = $task.input_graph.structure
+            #end if
+            #if $structure.structure_type == 'edge_list'
+            --structure '$structure.edges'
+            --structure-ext '$structure.edges.ext'
+            #else
+            --structure '$structure.adjacency'
+            --structure-ext '$structure.adjacency.ext'
+            #end if
+            #end if
+    ]]></token>
+
+    <!-- Shared by both tools; a tool adds its own requirements inside the expand (yield). -->
+    <xml name="requirements">
+        <requirements>
+            <requirement type="package" version="3.12">python</requirement>
+            <requirement type="package" version="2.14.1">pytorch</requirement>
+            <requirement type="package" version="2.8.1">pytorch_geometric</requirement>
+            <requirement type="package" version="1.9.1">scikit-learn</requirement>
+            <requirement type="package" version="3.1.0">pandas</requirement>
+            <requirement type="package" version="0.8.0">safetensors</requirement>
+            <requirement type="package" version="3.11.2">matplotlib</requirement>
+            <yield />
+        </requirements>
+    </xml>
+
+    <xml name="activation">
+        <param name="activation" type="select" label="Activation function">
+            <option value="relu" selected="true">relu</option>
+            <option value="elu">elu</option>
+            <option value="leaky_relu">leaky_relu</option>
+            <option value="prelu">prelu - leaky_relu with a learned slope below 0</option>
+            <option value="gelu">gelu</option>
+            <option value="tanh">tanh</option>
+            <option value="sigmoid">sigmoid</option>
+            <option value="linear">None / linear</option>
+        </param>
+    </xml>
+
+    <!-- The normalization after a layer. Hidden layers add the graph option (yield). -->
+    <xml name="normalization">
+        <param name="normalization" type="select" label="Normalization" help="Applied after the layer, before the activation.">
+            <option value="none" selected="true">None</option>
+            <option value="batch">Batch normalization</option>
+            <option value="layer">Layer normalization - each node on its own, as in transformers</option>
+            <yield />
+        </param>
+    </xml>
+
+    <!-- The type-specific settings of one layer. Used for hidden layers and the output layer. -->
+    <xml name="layer_selection" token_default="GCNConv">
+        <conditional name="layer_selection">
+            <param name="layer_type" type="select" label="Choose the type of layer">
+                <option value="GCNConv">GCNConv - graph convolution</option>
+                <option value="SAGEConv">SAGEConv - GraphSAGE</option>
+                <option value="GATConv">GATConv - graph attention</option>
+                <option value="GATv2Conv">GATv2Conv - dynamic graph attention</option>
+                <option value="TransformerConv">TransformerConv - attention over neighbours</option>
+                <option value="GPSConv">GPSConv - GIN and global attention</option>
+                <option value="ChebConv">ChebConv - Chebyshev spectral filter</option>
+                <option value="ResGatedGraphConv">ResGatedGraphConv - gated graph convolution</option>
+                <option value="GINConv">GINConv - graph isomorphism network</option>
+                <option value="Linear">Linear - dense layer without edges</option>
+            </param>
+            <when value="GCNConv" />
+            <when value="SAGEConv">
+                <param name="aggr" type="select" label="Neighbour aggregation">
+                    <option value="mean" selected="true">mean</option>
+                    <option value="max">max</option>
+                    <option value="sum">sum</option>
+                </param>
+            </when>
+            <when value="GATConv">
+                <param name="heads" type="integer" value="4" min="1" label="Attention heads" />
+                <yield />
+            </when>
+            <when value="GATv2Conv">
+                <param name="heads" type="integer" value="4" min="1" label="Attention heads" />
+                <yield />
+            </when>
+            <when value="TransformerConv">
+                <param name="heads" type="integer" value="4" min="1" label="Attention heads" />
+                <yield />
+            </when>
+            <when value="GPSConv">
+                <param name="heads" type="integer" value="4" min="1" label="Attention heads" help="The units must be divisible by the heads." />
+                <param name="attn_type" type="select" label="Attention over all nodes">
+                    <option value="multihead" selected="true">Multi-head attention - exact</option>
+                    <option value="performer">Performer - linear approximation</option>
+                </param>
+            </when>
+            <when value="ChebConv">
+                <param name="K" type="integer" value="3" min="1" label="K - filter size in hops" help="K = 1 uses each node only; K = 2 adds direct neighbours; each further step adds one more hop." />
+            </when>
+            <when value="ResGatedGraphConv" />
+            <when value="GINConv" />
+            <when value="Linear" />
+        </conditional>
+    </xml>
+
+    <!-- The evaluation scheme. The splitting methods differ per task (stratified splits
+         need classes), so they are filled in by the named tokens of each expand. -->
+    <xml name="scheme">
+        <conditional name="scheme">
+            <param name="selected_scheme" type="select" label="Select a scheme">
+                <option value="holdout" selected="true">Train, validate and test (holdout split)</option>
+                <option value="cross_validation">K-fold cross-validation</option>
+                <option value="predefined">Predefined split from a column of the node table (or sample table)</option>
+            </param>
+            <when value="holdout">
+                <param name="method" type="select" label="Select the splitting method">
+                    <yield name="holdout_methods" />
+                    <option value="simple">Shuffle split - random</option>
+                    <option value="none">No shuffle - in table order</option>
+                </param>
+                <param name="test_size" type="float" value="0.2" min="0" max="0.9" label="Test holdout size" help="Fraction of the labelled nodes (or samples) used only for the final scores." />
+                <param name="val_size" type="float" value="0.2" min="0" max="0.9" label="Validation holdout size" help="Fraction of the labelled nodes (or samples) used to pick the best epoch and for early stopping. 0 trains for all epochs and keeps the last one." />
+            </when>
+            <when value="cross_validation">
+                <param name="splitter" type="select" label="Select the cv splitter">
+                    <yield name="cv_splitters" />
+                    <option value="KFold">KFold</option>
+                </param>
+                <param name="n_splits" type="integer" value="5" min="2" label="Number of folds" />
+                <param name="shuffle" type="boolean" checked="true" label="Shuffle the nodes (or samples) before splitting into folds" />
+                <param name="val_size" type="float" value="0.2" min="0" max="0.9" label="Validation holdout size inside each fold" help="Fraction of the training set reserved for validation in each fold and in the final fit." />
+            </when>
+            <when value="predefined" />
+        </conditional>
+    </xml>
+
+    <!-- Graph structure: edge list or adjacency matrix. Used by node and graph tasks. -->
+    <xml name="graph_structure">
+        <conditional name="structure">
+            <param name="structure_type" type="select" label="Graph structure given as">
+                <option value="edge_list" selected="true">Edge list - one row per edge</option>
+                <option value="adjacency_matrix">Adjacency matrix - square table, non-zero entry = edge</option>
+            </param>
+            <when value="edge_list">
+                <param name="edges" type="data" format="tabular,tabular.gz,csv" label="Edge table" help="With a header line; two columns hold the node ids at the ends of each edge." />
+                <param name="source_column" type="data_column" data_ref="edges" use_header_names="true" value="1" label="Source node column" />
+                <param name="target_column" type="data_column" data_ref="edges" use_header_names="true" value="2" label="Target node column" />
+            </when>
+            <when value="adjacency_matrix">
+                <param name="adjacency" type="data" format="tabular,tabular.gz,csv" label="Adjacency matrix" help="N x N numbers. Entry in row i, column j that is not 0 means an edge from node i to node j." />
+                <param name="has_node_ids" type="boolean" checked="true" label="First row and first column hold the node ids" help="If not, row and column i belong to the i-th node: the node table order, or for graph tasks the node order of the first node-value table." />
+            </when>
+        </conditional>
+    </xml>
+
+    <!-- The feature columns of a node table. -->
+    <xml name="feature_columns">
+        <conditional name="feature_columns">
+            <param name="selected" type="select" label="Feature columns">
+                <option value="all" selected="true">All other numeric columns</option>
+                <option value="columns">Choose columns</option>
+            </param>
+            <when value="all" />
+            <when value="columns">
+                <param name="columns" type="data_column" data_ref="nodes" use_header_names="true" multiple="true" label="Feature columns" />
+            </when>
+        </conditional>
+    </xml>
+
+    <!-- Node tasks: the node table and the graph. The label part is given by each task (yield). -->
+    <xml name="node_inputs">
+        <section name="input_graph" title="Input graph" expanded="true">
+            <param name="nodes" type="data" format="tabular,tabular.gz,csv" label="Node table" help="One row per node, with a header line: a node id column, a label column, numeric feature columns. Leave the label empty for unlabelled nodes." />
+            <param name="id_column" type="data_column" data_ref="nodes" use_header_names="true" label="Node id column" />
+            <yield />
+            <param name="split_column" type="data_column" data_ref="nodes" use_header_names="true" optional="true" label="Split column (only for the predefined split scheme)" help="Values train, val or test; empty for nodes that are not used." />
+            <expand macro="feature_columns" />
+            <expand macro="graph_structure" />
+        </section>
+    </xml>
+
+    <!-- Node classification and regression: one label column. -->
+    <xml name="label_column">
+        <param name="label_column" type="data_column" data_ref="nodes" use_header_names="true" label="Label column" help="Categories for classification, numbers for regression. Leave empty for unlabelled nodes." />
+    </xml>
+
+    <!-- Node multi-label classification: several yes/no labels per node, in one of two formats. -->
+    <xml name="multilabel_labels">
+        <conditional name="label_format">
+            <param name="format" type="select" label="Label format">
+                <option value="columns" selected="true">One column per label - each cell yes or no (1/0, yes/no, true/false; empty = unknown)</option>
+                <option value="list">One column listing the labels - for example blca;brca</option>
+            </param>
+            <when value="columns">
+                <param name="label_columns" type="data_column" data_ref="nodes" use_header_names="true" multiple="true" label="Label columns" help="One column per label; the column headers are the label names. An empty cell is unknown and does not count in the loss or the scores." />
+            </when>
+            <when value="list">
+                <param name="label_column" type="data_column" data_ref="nodes" use_header_names="true" label="Label list column" help="Each cell lists the node's labels. A listed label is yes, every other label is no. The label names are all names that appear in the column." />
+                <param name="separator" type="select" label="Separator between the labels">
+                    <option value="semicolon" selected="true">; (semicolon)</option>
+                    <option value="pipe">| (vertical bar)</option>
+                    <option value="comma">, (comma)</option>
+                    <option value="space">space</option>
+                </param>
+                <param name="empty_means" type="select" label="An empty cell means">
+                    <option value="unlabelled" selected="true">Unlabelled - the node is predicted, but not used for training or scoring</option>
+                    <option value="no_labels">No labels - every label is no</option>
+                </param>
+            </when>
+        </conditional>
+    </xml>
+
+    <!-- Classification: class weights and focal loss. -->
+    <xml name="class_balancing">
+        <conditional name="weighting">
+            <param name="class_weight" type="select" label="Class weights in the loss" help="Counted on the training nodes (or samples): n of them, k classes, n_c in class c.">
+                <option value="balanced" selected="true">Inverse frequency - give rare classes more weight</option>
+                <option value="effective_number">Class-balanced - use the effective sample count</option>
+                <option value="none">None - every node (or sample) counts the same</option>
+            </param>
+            <when value="balanced" />
+            <when value="effective_number">
+                <param name="beta" type="float" value="0.999" min="0" max="0.9999" label="Beta" help="Zero gives equal weights. Values closer to one approach inverse-frequency weighting." />
+            </when>
+            <when value="none" />
+        </conditional>
+        <conditional name="focal">
+            <param name="use_focal" type="select" label="Use focal loss" help="Lin et al. 2017: down-weights nodes (or samples) the model already classifies well, so training focuses on the hard ones. Works together with the class weights.">
+                <option value="no" selected="true">No - plain cross-entropy</option>
+                <option value="yes">Yes</option>
+            </param>
+            <when value="yes">
+                <param name="gamma" type="float" value="2" min="0" label="Gamma" help="Focusing strength: each node's (or sample's) loss is multiplied by (1 - p)^gamma, p = predicted probability of its true class. 0 = plain cross-entropy." />
+            </when>
+            <when value="no" />
+        </conditional>
+    </xml>
+
+    <!-- Regression: loss, target standardization, output activation. -->
+    <xml name="regression_settings">
+        <param name="loss" type="select" label="Loss function">
+            <option value="mse" selected="true">Mean squared error - large errors count much more</option>
+            <option value="mae">Mean absolute error - robust to outliers</option>
+            <option value="huber">Huber - squared for small errors, absolute for large ones</option>
+        </param>
+        <param name="scale_target" type="boolean" checked="true" label="Standardize the target during training" help="Trains on (value - mean) / standard deviation of the training nodes, which keeps the loss in a stable range. Predictions are converted back to the original scale." />
+        <param name="output_activation" type="select" label="Output activation" help="Applied to the single output unit, on the original scale of the target.">
+            <option value="linear" selected="true">None / linear - any value</option>
+            <option value="relu">relu - values of 0 or more</option>
+            <option value="softplus">softplus - values above 0 (smooth)</option>
+            <option value="sigmoid">sigmoid - values between 0 and 1</option>
+            <option value="tanh">tanh - values between -1 and 1</option>
+        </param>
+    </xml>
+
+    <!-- Classification: the output activation is fixed, shown so every task states it. -->
+    <xml name="classification_output">
+        <param name="output_activation" type="select" label="Output activation" help="Fixed for classification: the loss (cross-entropy) is built on softmax.">
+            <option value="softmax" selected="true">Softmax - probabilities sum to one</option>
+        </param>
+    </xml>
+
+    <!-- Graph tasks: one row of node values per sample, a sample table, then the shared graph (last, as for node tasks). -->
+    <xml name="sample_inputs">
+        <section name="input_samples" title="Input: node values per sample, sample table, shared graph" expanded="true">
+            <param name="values" type="data" format="tabular,tabular.gz,csv" label="Node values" help="Use one row per sample or node, with IDs in the first column and a header row. Each table adds one feature per node." />
+            <param name="orientation" type="select" label="Rows are">
+                <option value="samples_in_rows" selected="true">Samples - the columns are the nodes</option>
+                <option value="nodes_in_rows">Nodes - the columns are the samples</option>
+            </param>
+            <repeat name="more_values" title="Another node-value table" min="0" default="0">
+                <param name="values" type="data" format="tabular,tabular.gz,csv" label="Node values" help="Use one row per sample or node, with IDs in the first column and a header row. Each table adds one feature per node." />
+                <param name="orientation" type="select" label="Rows are">
+                    <option value="samples_in_rows" selected="true">Samples - the columns are the nodes</option>
+                    <option value="nodes_in_rows">Nodes - the columns are the samples</option>
+                </param>
+            </repeat>
+            <param name="samples" type="data" format="tabular,tabular.gz,csv" label="Sample table" help="One row per sample, with a header line: a sample id column, a label column, optionally a split column. Samples with an empty label (or no row) are predicted but not used for training." />
+            <param name="sample_id_column" type="data_column" data_ref="samples" use_header_names="true" label="Sample id column" />
+            <param name="label_column" type="data_column" data_ref="samples" use_header_names="true" label="Label column" help="Categories for classification, numbers for regression." />
+            <param name="split_column" type="data_column" data_ref="samples" use_header_names="true" optional="true" label="Split column (only for the predefined split scheme)" help="Values train, val or test; empty for samples that are not used." />
+            <expand macro="graph_structure" />
+        </section>
+    </xml>
+
+    <!-- Graph tasks with one graph per sample: node table, edge table, graph table. -->
+    <xml name="own_graph_inputs">
+        <section name="input_graphs" title="Input: node table, edge table, graph table" expanded="true">
+            <param name="nodes" type="data" format="tabular,tabular.gz,csv" label="Node table" help="One row per node of every graph, with a header line: a graph id column, a node id column, numeric feature columns. For molecules: one row per atom." />
+            <param name="node_graph_column" type="data_column" data_ref="nodes" use_header_names="true" value="1" label="Graph id column" />
+            <param name="id_column" type="data_column" data_ref="nodes" use_header_names="true" value="2" label="Node id column" help="A node id only needs to be unique within its graph." />
+            <expand macro="feature_columns" />
+            <param name="edges" type="data" format="tabular,tabular.gz,csv" label="Edge table" help="One row per edge, with a header line: a graph id column and the node ids at both ends. For molecules: one row per bond." />
+            <param name="edge_graph_column" type="data_column" data_ref="edges" use_header_names="true" value="1" label="Graph id column" />
+            <param name="source_column" type="data_column" data_ref="edges" use_header_names="true" value="2" label="Source node column" />
+            <param name="target_column" type="data_column" data_ref="edges" use_header_names="true" value="3" label="Target node column" />
+            <param name="samples" type="data" format="tabular,tabular.gz,csv" label="Graph table" help="One row per graph, with a header line: a graph id column, a label column, optionally a split column. Graphs with an empty label (or no row) are predicted but not used for training." />
+            <param name="sample_id_column" type="data_column" data_ref="samples" use_header_names="true" value="1" label="Graph id column" />
+            <param name="label_column" type="data_column" data_ref="samples" use_header_names="true" value="2" label="Label column" help="Categories for classification, numbers for regression." />
+            <param name="split_column" type="data_column" data_ref="samples" use_header_names="true" optional="true" label="Split column (only for the predefined split scheme)" help="Values train, val or test; empty for graphs that are not used." />
+        </section>
+    </xml>
+
+    <!-- Graph tasks: pooling and batch size. The shared-graph tasks add concatenate (yield). -->
+    <xml name="graph_settings">
+        <param name="pooling" type="select" label="Pooling" help="Turns the node outputs of one sample into one vector, between the graph layers and the dense head.">
+            <option value="mean" selected="true">Mean over the nodes</option>
+            <option value="max">Max over the nodes</option>
+            <option value="sum">Sum over the nodes</option>
+            <yield />
+        </param>
+        <param name="batch_size" type="integer" value="32" min="1" label="Batch size" help="Samples per training step." />
+    </xml>
+
+    <xml name="citations">
+        <citations>
+            <citation type="bibtex">@inproceedings{Fey/Lenssen/2019,
+  title={Fast Graph Representation Learning with {PyTorch Geometric}},
+  author={Fey, Matthias and Lenssen, Jan E.},
+  booktitle={ICLR Workshop on Representation Learning on Graphs and Manifolds},
+  year={2019}
+}</citation>
+            <citation type="doi">10.1109/CVPR.2019.00949</citation>
+            <citation type="doi">10.1109/ICCV.2017.324</citation>
+        </citations>
+    </xml>
+</macros>
